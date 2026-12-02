@@ -686,12 +686,10 @@ class Job(object):
             if qc_data.software != 'qe' or qc_data.comp_type != 'scf' or self.source.object_type != 'cell': 
                 raise ValueError("FINDIFF: Use a periodic source with software=qe and comp_type=scf")
 
-            # Finds State and checks that it has coordinates and cell vectors. Also checks that istate and fstate differ.
+            # Finds the fixed geometry and cell used for the reference and all displacements.
             found, initial_state = find_state(self.source, self.istate)
             if not found or not hasattr(initial_state,'coord') or not hasattr(initial_state,'cell_vector'): 
                 raise ValueError("FINDIFF: Reference State requires coordinates and cell vectors")
-            if self.istate == self.fstate: 
-                raise ValueError("FINDIFF: Reference and final States must differ")
 
             # Defines and takes default parameters for the job, in case they are not specified in the input. 
             step  = getattr(self.job_data,'findiff_displacement',0.01)
@@ -702,24 +700,25 @@ class Job(object):
             geoms.append(np.array(initial_state.coord,dtype=float,copy=True))
             names.append('ref')
             prefix = f"findiff_{self._workflow._branch.name}_{self._workflow.name}_{self.name}"
+            state_names = [prefix+'_ref' if name == 'ref' else prefix+name for name in names]
+            if self.istate == self.fstate and self.istate in state_names:
+                raise ValueError(f"FINDIFF: Shared State {self.istate!r} is reserved for an SCF of this Job")
             os.makedirs(self.path, exist_ok=True)
-            for geo, keyword in zip(geoms, names):
-                state_name = prefix+'_ref' if keyword == 'ref' else prefix+keyword
+            for geo, keyword, state_name in zip(geoms, names, state_names):
                 exists, displ_state = find_state(self.source, state_name)
                 if exists:
                     condition1 = list(displ_state.labels) == list(initial_state.labels)                              # Checks that the labels are the same
                     condition2 = np.allclose(displ_state.coord, geo, rtol=0, atol=1e-12)                             # Checks that the coordinates are the same
                     condition3 = np.allclose(displ_state.cell_vector, initial_state.cell_vector, rtol=0, atol=1e-12) # Checks that the cell vectors are the same
                     matches = condition1 and condition2 and condition3
-                    if not matches: raise ValueError("FINDIFF: Reference geometry or step changed; use a new Job and final State for a new batch of displacements")
+                    if not matches: raise ValueError("FINDIFF: Reference geometry or step changed; use a new Job for a new batch of displacements")
                 else:
                     displ_state = self.source.add_state(state_name)
                     displ_state.set_geometry(list(initial_state.labels), geo)
                     displ_state.set_cell(deepcopy(initial_state.cell_vector), deepcopy(initial_state.cell_param))
                     self._workflow._branch._system.should_save = True
 
-                # For each displaced geometry, we create a new computation with the same QC data, but with the displaced geometry as the initial state. 
-                # The final state remains the same as specified in the job_data.
+                # Each SCF reads and writes its own State, including the undisplaced reference SCF.
                 exists, new_comp = self.find_computation(keyword=keyword)
                 if not exists:
                     displaced_qc = deepcopy(qc_data)

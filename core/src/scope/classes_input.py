@@ -221,7 +221,7 @@ def check_job_data(data: object, debug: int=0) -> None:
     Accepted values:
         - job: nonempty string.
         - istate: nonempty string.
-        - fstate: nonempty string; distinct from istate after name cleanup for 'findiff'.
+        - fstate: nonempty string.
         - recovery: nonempty string; strategy availability is checked by the software's recovery function.
         - save_wf: False, None, True, 'job' or 'workflow'; string aliases 'none', 'false' and 'true' are also accepted, ignoring case and surrounding spaces.
         - job_setup: 'regular', 'rep_opt', 'findiff' or 'find_minimum'.
@@ -276,12 +276,6 @@ def check_job_data(data: object, debug: int=0) -> None:
             raise ValueError("CHECK_JOB_DATA: findiff_displacement must be finite and positive")
         if getattr(data,'findiff_units','bohr') not in ['bohr','angstrom']:
             raise ValueError("CHECK_JOB_DATA: findiff_units must be 'bohr' or 'angstrom'")
-
-        # Checks that initial/final State names remain distinct after cleanup.
-        istate = getattr(data,'istate','initial').strip().lower().replace('-','_').replace(' ','_')
-        fstate = getattr(data,'fstate',data.job).strip().lower().replace('-','_').replace(' ','_')
-        if fstate == istate:
-            raise ValueError("CHECK_JOB_DATA: Finite differences require distinct reference and final States")
 
 def check_qc_data(data: object, debug: int=0) -> None:
     """Validates the computation type and settings for the requested QC software.

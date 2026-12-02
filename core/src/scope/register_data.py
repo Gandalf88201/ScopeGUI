@@ -171,13 +171,14 @@ def reg_excited_states(comp: object, debug: int=0):
 
 
 def reg_findiff(job: object, debug: int=0) -> bool:
-    """Registers a complete QE finite-difference set of computations on job.fstate.
+    """Registers the 3N-3 vibrational modes and contributing QE Computations on the final State.
 
-    Requires an undisplaced 'ref' SCF and all displacement pairs. The final State
-    receives the reference geometry/cell, its SCF energy and forces, 3N-3 VNMs
-    (excluding translations), and links to the contributing Computations.
-    The function Returns False for incomplete or inconsistent sets of computations. 
-    Negative frequencies do not invalidate registration.
+    Requires a converged undisplaced SCF ('ref') and all pairs of displaced SCFs.
+    A shared initial and final State retains its geometry, cell, energy and forces.
+    A separate final State receives the reference geometry and cell, plus the energy
+    and forces of the 'ref' SCF. Both are stored on that Computation and its own
+    State in either case. Returns True on success, including when modes are
+    imaginary, or False for missing or inconsistent data.
     """
     from scope.findiff import get_VNM_from_findiff
     found, reference = job.source.find_state(job.istate)
@@ -201,10 +202,11 @@ def reg_findiff(job: object, debug: int=0) -> bool:
     if VNMs is None: return False
 
     if not exists: fstate = job.source.add_state(job.fstate)
-    fstate.set_geometry(list(reference.labels), np.array(reference.coord, dtype=float, copy=True))
-    fstate.set_cell(deepcopy(reference.cell_vector), deepcopy(reference.cell_param))
-    fstate.set_energy(ref_comp.energy,'au')
-    fstate.set_forces(np.array(ref_comp.forces,dtype=float,copy=True))
+    if fstate is not reference:
+        fstate.set_geometry(list(reference.labels), np.array(reference.coord, dtype=float, copy=True))
+        fstate.set_cell(deepcopy(reference.cell_vector), deepcopy(reference.cell_param))
+        fstate.set_energy(ref_comp.energy,'au')
+        fstate.set_forces(np.array(ref_comp.forces,dtype=float,copy=True))
     fstate.set_VNMs(VNMs)
     for comp in current: fstate.add_computation(comp)
     job._findiff_signature = signature
