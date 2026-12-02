@@ -1,9 +1,9 @@
-"""Defines selectable Gaussian recovery strategies.
+"""Defines Gaussian recovery strategies and minimum-search cycle settings.
 
-Each function receives the preceding Computation and the strategy name from
-job_data.recovery. It returns (qc_data, message): copied settings permit another
-attempt; qc_data=None declines another continuation. The runner constructs and
-submits Computations and handles output files separately.
+Each recover_g16_* function receives the preceding Computation and the strategy
+selected in job_data.recovery. It returns (qc_data, message). A copy of the QC
+settings configures the next attempt. Returning None for qc_data ends recovery.
+The runner creates and submits Computations and handles their output files.
 
 get_attempt_number() supplies the next recovery attempt number for this
 function's origin, counting created Computations in the same keyword/step up
@@ -43,6 +43,19 @@ existing continuations are reused without calling these functions.
 """
 from copy import deepcopy
 from scope.classes_workflow import get_attempt_number
+
+
+def get_g16_minimum_search_settings(step: int) -> dict:
+    """Returns the Gaussian optimizer settings prescribed for a find_minimum cycle.
+
+    Cycles 1 and 2 use the task settings. From cycle 3, MaxStep=10 sets the
+    initial trust radius to 0.10 Bohr. From cycle 4, CalcAll also recomputes
+    the Hessian at every geometry iteration.
+    """
+    settings = {}
+    if step >= 3: settings['opt_step_length'] = 10
+    if step >= 4: settings['fctype']          = 'calcall'
+    return settings
 
 
 def recover_g16_scf(comp: object, recovery: str='standard', debug: int=0) -> tuple[object | None,str]:

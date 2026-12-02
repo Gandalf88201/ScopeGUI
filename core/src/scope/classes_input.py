@@ -284,12 +284,14 @@ def check_job_data(data: object, debug: int=0) -> None:
             raise ValueError("CHECK_JOB_DATA: Finite differences require distinct reference and final States")
 
 def check_qc_data(data: object, debug: int=0) -> None:
-    """Validates the QC software and computation type without changing data.
+    """Validates the QC software, computation type and optimization settings.
 
     Accepted values:
         - software: 'g16' (alias 'gaussian') or 'qe' (aliases 'quantum_espresso' and 'espresso').
         - comp_type (G16): 'scf', 'opt', 'freq', 'ts', 'td' or 'tda'.
         - comp_type (QE): 'scf', 'opt', 'relax', 'vc-relax' or 'freq'.
+        - opt_step_length (G16): positive integer for MaxStep, in units of 0.01 Bohr for Cartesian optimizations.
+        - opt_maxstep (G16): positive integer for MaxCycles, the maximum number of geometry iterations per run.
 
     Requires software; missing comp_type means 'scf'. Raises ValueError for
     invalid data; returns None otherwise.
@@ -301,6 +303,13 @@ def check_qc_data(data: object, debug: int=0) -> None:
     elif software == 'qe': available_types = ['scf','opt','relax','vc-relax','freq']
     if comp_type not in available_types:
         raise ValueError(f"CHECK_QC_DATA: computation type {comp_type!r} is not implemented for {software}")
+
+    if software == 'g16':
+        for setting in ['opt_step_length','opt_maxstep']:
+            if not hasattr(data,setting): continue
+            value = getattr(data,setting)
+            if isinstance(value,bool) or not isinstance(value,(int,np.integer)) or value <= 0:
+                raise ValueError(f"CHECK_QC_DATA: {setting} must be a positive integer")
 
 #######################
 def fill_environment_data(data: object, debug: int=0):

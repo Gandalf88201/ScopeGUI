@@ -788,6 +788,7 @@ class Job(object):
         """Adds a correction step by displacing the State along its imaginary modes.
 
         Reads mode vectors from the supplied frequency output when available.
+        Each Gaussian optimization uses the settings for its correction cycle.
         Later steps also create the matching frequency computation. Returns a
         report when imaginary modes remain at the cycle limit, or an empty string.
         """
@@ -836,6 +837,10 @@ class Job(object):
         new_qc = deepcopy(qc_data)
         new_qc._mod_attr('istate',displaced_name)
         new_qc._mod_attr('fstate',self.fstate)
+        if new_qc.software == 'g16' and new_qc.comp_type == 'opt':
+            from scope.software.gaussian.g16_recovery import get_g16_minimum_search_settings
+            for setting,value in get_g16_minimum_search_settings(step).items():
+                new_qc._mod_attr(setting,value)
         new_comp = self.add_computation(new_qc, step=step, debug=max(debug-1,0))
         new_comp.origin = 'find_minimum'
         new_comp.set_name()
@@ -1272,35 +1277,47 @@ class Computation(object):
         return False
 
     def update_qc_data(self, old_qc_data, new_qc_data, debug: int=0):
-        """Applies incoming QC settings while retaining generated computation settings.
+        """Updates and returns this Computation's QC settings.
 
-        Incoming values, including defaults, take precedence; old settings
-        fill missing names. State names assigned by the Job setup or a
-        continuation remain fixed, as do finite-difference force requests.
-        Recovery runs retain their QE mixing/iteration settings or
-        Gaussian force-constant method. Changed settings mark the System for
-        saving. Returns the effective qc_data.
+        Uses new_qc_data and fills missing fields from old_qc_data. Keeps the
+        assigned State names and any settings required by job_setup. When
+        self.is_update is True, it also keeps the settings chosen for the retry.
         """
         ## Updates qc_data
         self.qc_data          = new_qc_data
         self.software         = new_qc_data.software
+
         ## Retains old settings only when absent from the incoming data.
         self.qc_data         += old_qc_data
+
         # Job setup and continuation creation assign each computation's States.
         for setting in ['istate','fstate']:
             if hasattr(old_qc_data,setting): self.qc_data._mod_attr(setting,getattr(old_qc_data,setting))
+
         # Finite-difference computations always request forces from an SCF.
         if self._job.job_setup == 'findiff':
             self.qc_data._mod_attr('print_forces',old_qc_data.print_forces)
             self.qc_data._mod_attr('comp_type', 'scf')
         self.type             = self.qc_data.comp_type
-        ## Exceptions
+
+        # Restores stored recovery settings after merging the incoming QC settings.
+        keep_settings = set()
         if self.is_update and self.software == 'qe':
-            for setting in ["mix_beta", "mix_mode", "mix_ndim", "elec_maxstep"]:
-                if hasattr(old_qc_data,setting): self.qc_data._mod_attr(setting,getattr(old_qc_data,setting))
-        elif self.is_update and self.software == 'g16' and hasattr(old_qc_data,'fctype'):
-            self.qc_data._mod_attr('fctype',old_qc_data.fctype)
-        if self.qc_data != old_qc_data: self._job._workflow._branch._system.should_save = True
+            keep_settings = {'mix_beta','mix_mode','mix_ndim','elec_maxstep'}
+        elif self.software == 'g16':
+            if self.is_update: keep_settings.add('fctype')
+            if self.type == 'opt' and self._job.job_setup == 'find_minimum':
+                from scope.software.gaussian.g16_recovery import get_g16_minimum_search_settings
+                # The cycle also applies to its first run, which has is_update=False.
+                keep_settings.update(get_g16_minimum_search_settings(self.step))
+        for setting in keep_settings:
+            if hasattr(old_qc_data,setting): self.qc_data._mod_attr(setting,getattr(old_qc_data,setting))
+
+        # If changes were made to qc_data, the parent System is marked for saving.
+        if self.qc_data != old_qc_data: 
+            self._job._workflow._branch._system.should_save = True
+
+        # Returns the updated qc_data
         return self.qc_data
 
     ##################################
