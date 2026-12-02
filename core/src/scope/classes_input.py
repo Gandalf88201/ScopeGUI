@@ -284,12 +284,13 @@ def check_job_data(data: object, debug: int=0) -> None:
             raise ValueError("CHECK_JOB_DATA: Finite differences require distinct reference and final States")
 
 def check_qc_data(data: object, debug: int=0) -> None:
-    """Validates the QC software, computation type and optimization settings.
+    """Validates the computation type and settings for the requested QC software.
 
     Accepted values:
         - software: 'g16' (alias 'gaussian') or 'qe' (aliases 'quantum_espresso' and 'espresso').
         - comp_type (G16): 'scf', 'opt', 'freq', 'ts', 'td' or 'tda'.
         - comp_type (QE): 'scf', 'opt', 'relax', 'vc-relax' or 'freq'.
+        - cubeside (QE): finite positive number in Bohr. Required when generating an isolated molecule's input.
         - opt_step_length (G16): positive integer for MaxStep, in units of 0.01 Bohr for Cartesian optimizations.
         - opt_maxstep (G16): positive integer for MaxCycles, the maximum number of geometry iterations per run.
 
@@ -310,6 +311,10 @@ def check_qc_data(data: object, debug: int=0) -> None:
             value = getattr(data,setting)
             if isinstance(value,bool) or not isinstance(value,(int,np.integer)) or value <= 0:
                 raise ValueError(f"CHECK_QC_DATA: {setting} must be a positive integer")
+    elif software == 'qe' and hasattr(data,'cubeside'):
+        side = data.cubeside
+        if isinstance(side,bool) or not isinstance(side,(int,float,np.integer,np.floating)) or not 0 < side <= sys.float_info.max:
+            raise ValueError("CHECK_QC_DATA: cubeside must be a finite positive number in Bohr")
 
 #######################
 def fill_environment_data(data: object, debug: int=0):
