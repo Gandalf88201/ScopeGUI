@@ -23,3 +23,6 @@ build/
 benchmarks/2-Filtering_and_Execution/3-Computations
 benchmarks/3-Molecule_Overlap/overlap_comparison_tests
 benchmarks/SCOPE_connectivity_benchmark_notes.txt
+
+# Development Notes
+docs/development/*.md
