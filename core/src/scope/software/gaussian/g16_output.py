@@ -110,6 +110,10 @@ class G16_output(object):
                 self.last_block_status = "worked"
         elif not scf_convergence:                         self.last_block_status = "no_scf_convergence"
         elif scf_convergence:
+            if self.comp_type == 'scf' and not coordinates:
+                # Gaussian prints single-point coordinates before the electronic iterations.
+                labels, _ = self.get_geometry_last_complete_block()
+                coordinates = bool(labels)
             if not coordinates and not frequencies:       self.last_block_status = "no_coord"
             else:                                         self.last_block_status = "worked"
         return self.last_block_status
@@ -123,10 +127,14 @@ class G16_output(object):
         if debug > 0: print(f"GET_LAST_COMPLETE_BLOCK: evaluating with comp_type={self.comp_type}")
         for idx in range(len(self.opt_blocks)-1,-1,-1):
             if not found:
-                init_line = self.opt_blocks[idx][0]#+1
+                init_line = self.scf_blocks[idx][0] if self.comp_type == 'scf' else self.opt_blocks[idx][0]
                 last_line = self.opt_blocks[idx][1]#+1
                 if debug > 0: print(f"GET_LAST_COMPLETE_BLOCK: evaluating block {idx}. Between {init_line} and {last_line}")
                 block_lines = self.lines[init_line:last_line+1]
+                if self.comp_type == 'scf':
+                    # The next Gaussian invocation may stop before its first electronic iteration.
+                    entry, found_entry = search_string('Entering Gaussian System', block_lines, typ='first')
+                    if found_entry: block_lines = block_lines[:entry]
                 scf_convergence      = parse_scf_status(block_lines)
                 coordinates          = parse_coord_status(block_lines)
                 frequencies          = parse_freq_status(block_lines)
@@ -139,29 +147,34 @@ class G16_output(object):
                 if good and 'scf'  in self.requisites and (not scf_convergence or scf_convergence is None): good = False  
                 if good and 'opt'  in self.requisites and not coordinates:                                  good = False
                 if good and 'freq' in self.requisites and not frequencies:                                  good = False
-                if good: found = True; self.last_complete_block = block_lines 
+                if good:
+                    found = True
+                    self.last_complete_block = block_lines
+                    self.geometry_block = block_lines
+                    if self.comp_type == 'scf':
+                        # The single-point orientation is printed before the first electronic iteration.
+                        start = self.scf_blocks[idx-1][1]+1 if idx else 0
+                        header = self.lines[start:self.scf_blocks[idx][0]]
+                        entry, found_entry = search_string('Entering Gaussian System', header, typ='last')
+                        self.geometry_block = header[entry:] if found_entry else header
         if not found:
             print("GET_LAST_COMPLETE_BLOCK: No complete block was found")
             self.last_complete_block = None
+            self.geometry_block = None
 
         return self.last_complete_block
 
     def get_scf_blocks(self, debug: int=0):
         start_SCF, found1  = parse_start_scf(self.lines)
         end_SCF, found2    = parse_end_scf(self.lines)
-        last_start = 0
-        last_end   = 0
         self.scf_blocks = []
-        ## Finds Blocks
-        for s in start_SCF:
-            found_end = False
-            for e in end_SCF:
-                if s > last_end and e > last_start and e > s:
-                    found_end = True; last_start = s; last_end = e; self.scf_blocks.append([s,e])
-            if not found_end:
-                if s == start_SCF[-1]:
-                    if debug > 0: print(f"SCF step starting at line {s} is not finished")
-                    self.scf_blocks.append([s,len(self.lines)])
+        for start, stop in zip(start_SCF, start_SCF[1:]+[len(self.lines)]):
+            # A restarted SCF can print a second start before the first one finishes.
+            end = next((line for line in end_SCF if start < line < stop), None)
+            if end is not None: self.scf_blocks.append([start,end])
+            elif stop == len(self.lines):
+                if debug > 0: print(f"SCF step starting at line {start} is not finished")
+                self.scf_blocks.append([start,stop])
         return self.scf_blocks
     
     def get_opt_blocks(self, debug: int=0):
@@ -243,10 +256,11 @@ class G16_output(object):
             return self.last_labels, self.last_coords
 
     def get_geometry_last_complete_block(self, debug: int=0):
-        if not hasattr(self,"last_complete_block"): self.get_last_complete_block()
-        if self.last_complete_block is None: return None, None
-        tmp1, tmp2 = parse_geometry_from_step(self.last_complete_block)
-        if tmp1 is not None and tmp2 is not None:
+        if not hasattr(self,"geometry_block"): self.get_last_complete_block()
+        if self.geometry_block is None: return None, None
+        try: tmp1, tmp2 = parse_geometry_from_step(self.geometry_block, debug=debug)
+        except (ValueError, KeyError): tmp1, tmp2 = None, None
+        if tmp1 and tmp2:
             self.last_labels = tmp1
             self.last_coords = tmp2
         else:
@@ -304,7 +318,7 @@ class G16_output(object):
 
     def get_forces_last_complete_block(self, debug: int=0):
         if not hasattr(self,"last_complete_block"): self.get_last_complete_block()
-        if self.last_complete_block is None: return None, None
+        if self.last_complete_block is None: return None
         tmp = parse_forces_from_step(self.last_complete_block)
         if tmp is not None:
             self.last_at_forces = tmp

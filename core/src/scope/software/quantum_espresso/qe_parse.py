@@ -62,46 +62,47 @@ def parse_scf_accuracies_from_step(lines: list, debug: int=0) -> list:
             if debug > 0: print(f"PARSE_SCF_ACCURACIES: could not read line: {lines[linenum].rstrip()}")
     return accuracies
 
-def parse_geometry_from_step(lines, debug=0):
-    init_str = "ATOMIC_POSITIONS"
-    last_str = "output data"
-    init_linenum, found_init = search_string(init_str, lines, typ="first")
-    last_linenum, found_end  = search_string(last_str, lines, typ="first")
-    if not found_init or not found_end: return None, None
-        
-    last_linenum = last_linenum - 3   ## output data file is written 3 lines after
-    #print(init_linenum, last_linenum)
-    geo_lines = lines[init_linenum:last_linenum]
+def parse_geometry_from_step(lines, debug: int=0):
+    """Reads atom labels and Cartesian coordinates in Å from a QE site table or ATOMIC_POSITIONS card."""
+    from math import isfinite
+    start, card = search_string('ATOMIC_POSITIONS', lines, typ='first')
+    if card:
+        end, complete = search_string('output data', lines, typ='first', lowlim=start+1)
+        if not complete: return None, None
+        units = lines[start].lower()
+        if 'angstrom' in units: scale = 1.0
+        elif 'bohr' in units:   scale = bohr2angs
+        else: return None, None
+    else:
+        start, sites = search_string('positions (alat units)', lines, typ='first')
+        if not sites: return None, None
+        # The startup site table gives Cartesian positions in units of alat.
+        size, found = search_string('celldm(1)', lines, typ='first')
+        if not found: size, found = search_string('lattice parameter (alat)', lines, typ='first')
+        if not found: return None, None
+        try: scale = float(lines[size].split('=',1)[1].split()[0])*bohr2angs
+        except (ValueError, IndexError): return None, None
+        if not isfinite(scale) or scale <= 0: return None, None
+        end = len(lines)
 
-    ### Reads units of coordinates from the ATOMIC POSITIONS line
-    at_pos_line=geo_lines[0].lower()
-    if "angstrom" in at_pos_line: units = 'angstrom'
-    elif "bohr"   in at_pos_line: units = 'bohr'
-    else: print("PARSE_GEOMETRY: error reading units of coordinates:", at_pos_line)
-
-    ### Reads Coordinates
-    coord = []
-    tmp_labels = []
-    for idx, l in enumerate(geo_lines[1:]):
-        line_data = l.split()
-        if len(line_data) == 4:
-            label, x, y, z = l.split()
-            try:
-                if units == "angstrom": coord.append([float(x), float(y), float(z)])
-                elif units == "bohr":   coord.append([float(x*bohr2angs), float(y*bohr2angs), float(z*bohr2angs)])
-                tmp_labels.append(label)
-            except exception as exc:
-                if debug >= 1: print(f"PARSE_GEOMETRY: exception {exc} reading line: {l}")
-        else:
-            if debug >= 1: print(f"PARSE_GEOMETRY: line discarded: {line_data}")
- 
-    ## Originally, labels include digits to follow the spin state of metal atoms. For instance 'Fe4' indicates a HS Fe atom
-    ## These digits must be removed from labels when storing the data, since the digit is only for QE
-    labels = []
-    for l in tmp_labels:
-        labels.append(str(''.join([c for c in l if not c.isdigit()])))
-
-    return labels, coord
+    labels, coord = [], []
+    try:
+        for line in lines[start+1:end]:
+            if card:
+                fields = line.split()
+                if len(fields) == 7 and all(flag in ('0','1') for flag in fields[4:]): fields = fields[:4]
+                if len(fields) != 4: break
+                label, x, y, z = fields
+            else:
+                if 'tau(' not in line: break
+                atom, xyz = line.split('=',1)
+                label = atom.split()[1]
+                x, y, z = xyz.strip().strip('()').split()
+            # Remove numeric spin/charge suffixes from species names, e.g. "Fe2+" -> "Fe"
+            labels.append(label.rstrip('0123456789.+-'))
+            coord.append([float(x)*scale, float(y)*scale, float(z)*scale])
+    except (ValueError, IndexError): return None, None
+    return (labels, coord) if labels else (None, None)
 
 def parse_forces_from_step(lines, debug: int=0):
     init_str = "Forces acting on atoms"
@@ -294,45 +295,31 @@ def parse_cell_parameters(lines, debug: int=0):
     string = "CELL_PARAMETERS (angstrom)"
     linenum, found = search_string(string, lines, typ="last")
     if not found: return None, None
-    cellvec = []
-    cellvec.append(list(map(float,lines[linenum+1].split()[0:3])))
-    cellvec.append(list(map(float,lines[linenum+2].split()[0:3])))
-    cellvec.append(list(map(float,lines[linenum+3].split()[0:3])))
-    cellparam = cellvec_2_cellparam(cellvec)
-    return np.array(cellvec), cellparam
+    try: cellvec = np.array([line.split()[:3] for line in lines[linenum+1:linenum+4]], dtype=float)
+    except ValueError: return None, None
+    if cellvec.shape != (3,3) or not np.isfinite(cellvec).all() or np.linalg.det(cellvec) == 0: return None, None
+    return cellvec, cellvec_2_cellparam(cellvec)
 
 def parse_cell_vectors(lines, debug: int=0):
+    """Returns Cartesian lattice vectors in Å, celldm values when available, and cell lengths and angles."""
     import numpy as np
-    cellvec_lines = []
-    cellvec_strings = ["celldm(1)", "celldm(4)", "crystal axes"] #, "unit-cell volume"]
+    axes, found = search_string('crystal axes:', lines, typ='last')
+    if not found: return None, None, None
+    lengths, has_lengths = search_string('celldm(1)', lines, typ='last')
+    angles, has_angles   = search_string('celldm(4)', lines, typ='last')
+    celldim = None
+    try:
+        if has_lengths:
+            dimensions = [float(field.split()[0])*bohr2angs for field in lines[lengths].split('=')[1:]]
+            alat = dimensions[0]
+            if has_angles: celldim = dimensions + [float(field.split()[0])*bohr2angs for field in lines[angles].split('=')[1:]]
+        else:
+            size, found = search_string('lattice parameter (alat)', lines, typ='last')
+            if not found: return None, None, None
+            alat = float(lines[size].split('=',1)[1].split()[0])*bohr2angs
 
-    for sdx, s in enumerate(cellvec_strings):
-        linenum, found = search_string(s, lines, typ="last")
-        if not found: return None, None, None
-        cellvec_lines.append(linenum)
-    celldim = []
-    try:
-        celldim.append(float(lines[cellvec_lines[0]].split()[1])*bohr2angs)
-        celldim.append(float(lines[cellvec_lines[0]].split()[3])*bohr2angs)
-        celldim.append(float(lines[cellvec_lines[0]].split()[5])*bohr2angs)
-        celldim.append(float(lines[cellvec_lines[1]].split()[1])*bohr2angs)
-        celldim.append(float(lines[cellvec_lines[1]].split()[3])*bohr2angs)
-        celldim.append(float(lines[cellvec_lines[1]].split()[5])*bohr2angs)
-    except Exception as exc:
-        print("Error trying to parse cell dimensions from file")
-        print("Exception is:", exc)
-        print("cellvec_lines:", cellvec_lines)
-    cellvec = []
-    try:
-        v1 = np.array(lines[cellvec_lines[2]+1].split("=")[1].replace(")", "").replace("(", "").split()).astype(float)
-        v2 = np.array(lines[cellvec_lines[2]+2].split("=")[1].replace(")", "").replace("(", "").split()).astype(float)
-        v3 = np.array(lines[cellvec_lines[2]+3].split("=")[1].replace(")", "").replace("(", "").split()).astype(float)
-    except Exception as exc:
-        print("Error trying to parse cellvec_lines[2] from file")
-        print("Exception is:", exc)
-        print("cellvec_lines:", cellvec_lines[2])
-    cellvec.append(v1*celldim[0])
-    cellvec.append(v2*celldim[0])
-    cellvec.append(v3*celldim[0])
-    cellparam = cellvec_2_cellparam(cellvec)
-    return np.array(cellvec), celldim, cellparam
+        vectors = [line.split('=',1)[1].strip().strip('()').split() for line in lines[axes+1:axes+4]]
+        cellvec = np.array(vectors, dtype=float)*alat
+    except (ValueError, IndexError): return None, None, None
+    if cellvec.shape != (3,3) or alat <= 0 or not np.isfinite(cellvec).all() or np.linalg.det(cellvec) == 0: return None, None, None
+    return cellvec, celldim, cellvec_2_cellparam(cellvec)

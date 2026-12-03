@@ -106,6 +106,18 @@ def reg_frequencies(comp: object, witheigen: bool=False, debug: int=0):
 
 ###########################################
 def reg_energy(comp: object, debug: int=0):
+    """Registers electronic results on the Computation and its final State.
+
+    Stores the electronic energy in Hartree and records SCF convergence in
+    comp.isgood. When requested, stores atomic forces in Hartree/Bohr for
+    Gaussian or Ry/Bohr for Quantum ESPRESSO.
+    Creates or updates the State named by comp.qc_data.fstate and links it to
+    the Computation. For a single-point SCF, a State without coordinates also
+    receives the geometry at which the energy was evaluated.
+
+    Returns True when an energy or forces were stored on the State. Returns
+    False when neither is available or the required geometry cannot be registered.
+    """
 
     ### 0-In Case Reg_General hasn't been run:
     if not hasattr(comp,"output"): reg_general(comp)
@@ -118,30 +130,37 @@ def reg_energy(comp: object, debug: int=0):
     if debug > 0: print(f"REG_ENERGY: {energy=} a.u.")          ## Parsing routines already convert energy to a.u.
 
     ## 2-Try to parse Forces if they're available, typically for finite differences
-    if hasattr(comp.qc_data,"print_forces"):
-        if comp.qc_data.print_forces: forces = comp.output.get_forces_last_complete_block()
-        else:                         forces = None
-    else:                             forces = None
-
-    if getattr(comp.qc_data,'print_forces',False): 
+    forces = None
+    if getattr(comp.qc_data,'print_forces',False):
+        forces = comp.output.get_forces_last_complete_block()
         comp.forces = forces  # Keep this attempt's forces independent of State updates.
 
-    ### Storage ###
-    worked = False
-    if energy is not None or forces is not None:
-        # Saves data
-        exists, fstate        = comp.source.find_state(comp.qc_data.fstate, debug=debug)  ## If exists, it will be updated
-        if not exists: fstate = comp.source.add_state(comp.qc_data.fstate, debug=debug)   ## Otherwise, it is created 
-        if energy is not None: 
-            print(f"REG_ENERGY: Setting energy on fstate={fstate.name}")
-            fstate.set_energy(energy, 'au')
-        if forces is not None: 
-            print(f"REG_ENERGY: Setting forces on fstate={fstate.name}")
-            fstate.set_forces(forces)
-        # Computation is linked to the fstate
-        fstate.add_computation(comp)
-        worked = True
-    return worked
+    if energy is None and forces is None: return False
+
+    ## 3- A final State without coordinates needs the geometry at which the SCF energy was calculated.
+    exists, fstate = comp.source.find_state(comp.qc_data.fstate, debug=debug)
+    coord, cell    = None, None
+    if comp.type == 'scf' and (getattr(fstate,'coord',None) is None or len(fstate.coord) == 0):
+        labels, coord = comp.output.get_geometry_last_complete_block()
+        periodic      = comp.source.object_type == 'cell'
+        if periodic: cell, _, _ = comp.output.get_cell_vectors_last_complete_block()
+        valid_atoms = bool(labels) and sorted(labels) == sorted(comp.source.labels) and np.isfinite(coord).all()
+        if not valid_atoms or (periodic and cell is None):
+            print(f"REG_ENERGY: Missing or incompatible SCF geometry in {comp.out_path}")
+            return False
+
+    ## 4- Stores the available results and links the Computation to the final State.
+    if not exists: fstate = comp.source.add_state(comp.qc_data.fstate, debug=debug)
+    if coord is not None: fstate.set_geometry(labels, coord, debug=max(debug-1,0))
+    if cell is not None:  fstate.set_cell(cell)
+    if energy is not None:
+        print(f"REG_ENERGY: Setting energy on fstate={fstate.name}")
+        fstate.set_energy(energy, 'au')
+    if forces is not None:
+        print(f"REG_ENERGY: Setting forces on fstate={fstate.name}")
+        fstate.set_forces(forces)
+    fstate.add_computation(comp)
+    return True
 
 ###########################################
 def reg_excited_states(comp: object, debug: int=0):

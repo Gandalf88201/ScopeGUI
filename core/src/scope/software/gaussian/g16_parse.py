@@ -60,9 +60,8 @@ def parse_geometry_from_step(lines, debug: int=0):
     if found1:
         init_geom_line = ldx + 3
         ldx, found2 = search_string("--------------------------------------",lines,typ='first',lowlim=init_geom_line)
-        ldx += 1
         if found2:
-            end_geom_line = ldx - 1
+            end_geom_line = ldx
     if found1 and found2:
         for l in lines[init_geom_line:end_geom_line]:
             if len(l.split()) == 6:
@@ -85,9 +84,8 @@ def parse_forces_from_step(lines, debug: int=0):
     if found1:
         init_line = ldx + 3
         ldx, found2 = search_string("--------------------------------------",lines,typ='first',lowlim=init_line)
-        ldx += 1
         if found2:
-            end_line = ldx - 1
+            end_line = ldx
     if found1 and found2:
         for l in lines[init_line:end_line]:
             if len(l.split()) == 5:
