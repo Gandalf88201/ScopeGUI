@@ -156,6 +156,7 @@ def test_scope_run_exits_non_zero_when_a_job_was_refused(monkeypatch, capsys):
 SCOPE = """#!/bin/bash
 # Fake scope. Files in its folder choose what `run` does: 'refuse' prints sbatch's refusal (exit 0, as SCOPE before the fix),
 # 'exit4' exits 4 (SCOPE with the fix), 'submit' prints sbatch's acceptance.
+[ "$1 $2" = "set_path --help" ] && { echo "  --from_env"; exit 0; }       # a SCOPE that knows set_path --from_env
 D=$(dirname "$0"); echo "$*" >> "$D/calls"
 [ "$1" = set_path ] && { echo "set_path ok"; exit 0; }
 if [ -f "$D/refuse" ]; then echo "sbatch: error: Batch job submission failed: Invalid account or account/partition combination specified"; fi

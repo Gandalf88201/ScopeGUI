@@ -66,15 +66,16 @@ def local_rows(spaces: list) -> list:
     return rows
 
 def cluster_projects(spaces: list, profiles: dict) -> dict:
-    """The distinct cluster projects of the workspaces: (host, project folder) -> (Profile, [workspace names])."""
+    """The distinct cluster projects of the workspaces: (account, folder of the run files) -> (Profile, [workspace names]). The run files
+    (logs, pid files) are kept next to the cluster environment file (remote.work_dir), so workspaces sharing an environment are one project."""
     out = {}
     for ws in spaces:
         prof = profiles.get(ws.profile)
         if prof is None: continue
         root, env = workspaces.remote_fields(ws, prof)
-        if not root: continue
-        p = remote.Profile(prof.name, prof.host, prof.scope_bin, prof.activate, root, env, user=prof.user, port=prof.port)
-        key = (remote.connection_key(prof), root.rstrip("/"))
+        if not root and not env: continue
+        p = remote.Profile(prof.name, prof.host, prof.scope_bin, prof.activate, root, env, user=prof.user, port=prof.port, **remote.folders_of(env, getattr(ws, "remote_folders", {})))
+        key = (remote.connection_key(prof), remote.work_dir(p))
         out.setdefault(key, (p, []))[1].append(ws.name)
     return out
 
@@ -95,10 +96,10 @@ def queue_text(scheduler: "str | None", jobs: list) -> str:
 def cluster_rows_of(p: "remote.Profile", names: list, found: dict) -> list:
     """The rows of one cluster project from what list_runs_script found: one per system with an active run, a last run, or jobs in the
     queue. Active runs come first, then systems with queued jobs, then the others."""
-    root = p.remote_root.rstrip("/")
+    root = remote.work_dir(p)
     active = {system: log for system, _, log in found["active"]}
     last = found.get("last", {}); scheduler = found.get("scheduler")
-    queued = remote.jobs_by_system(found.get("jobs", []), root, set(active) | set(last), found.get("root_real", ""))
+    queued = remote.jobs_by_system(found.get("jobs", []), root, set(active) | set(last), found.get("root_real", ""), remote.cluster_dir(p, "computations"), found.get("comp_real", ""))
     rows = []
     for system in sorted(set(active) | set(last) | set(queued), key=lambda s: (s not in active, s not in queued, s)):
         jobs = queued.get(system, []); unread = remote.unread_count(found, system)

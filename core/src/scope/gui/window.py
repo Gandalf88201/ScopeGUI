@@ -816,7 +816,7 @@ class MainWindow(QMainWindow):
             if ws.inputs: self.session.add_inputs(ws.inputs)                                    ## a file that no longer exists shows as an error row, it is not dropped
             self.remote_tab.loading_project = True; self.remote_tab.select_profile(ws.profile); self.remote_tab.loading_project = False
             root, env = workspaces.remote_fields(ws, self.remote_tab.profiles.get(ws.profile))
-            self.remote_tab.set_project(root, env, workspaces.suggested_remote_root(ws))
+            self.remote_tab.set_project(root, env, workspaces.suggested_remote_root(ws), getattr(ws, "remote_folders", {}))
             self.workspace = ws; workspaces.set_active(ws.name); self.refresh_workspaces()
             self.run_tab.accept_legacy = ws.legacy; self.run_tab.reattach(); self.update_shared()
             self.setWindowTitle(f"SCOPE — {ws.name}"); self.ws_combo.setToolTip(f"Workspace '{ws.name}': its environment, input files and project on the cluster. Runs keep going whichever workspace is shown.")
@@ -832,17 +832,17 @@ class MainWindow(QMainWindow):
         ws.env_path = self.session.info.filepath if self.session.info else ""
         ws.inputs   = [r.path for r in self.session.reports]
         ws.profile  = self.remote_tab.chooser.currentText() if self.remote_tab.chooser.currentIndex() >= 0 else ""
-        ws.remote_root, ws.remote_env = self.remote_tab.project()
+        ws.remote_root, ws.remote_env = self.remote_tab.project(); ws.remote_folders = dict(self.remote_tab.folders)
         try: workspaces.save(ws)
         except OSError as exc: self.statusBar().showMessage(f"Could not save workspace '{ws.name}': {exc}", 15000)
         self.update_shared()
 
     def update_shared(self) -> None:
-        """Warns on the Cluster page when another workspace uses the same project folder on the same cluster."""
+        """Warns on the Cluster page when another workspace uses the same cluster environment file on the same cluster."""
         if self.workspace is None: return
         prof = self.remote_tab.profiles.get(self.remote_tab.chooser.currentText()) if self.remote_tab.chooser.currentIndex() >= 0 else None
-        root, _ = self.remote_tab.project()
-        self.remote_tab.set_shared(workspaces.sharing(self.workspace.name, prof.host if prof else "", root, self.remote_tab.profiles, prof.user if prof else "", prof.port if prof else ""))
+        _, env = self.remote_tab.project()
+        self.remote_tab.set_shared(workspaces.sharing(self.workspace.name, prof.host if prof else "", env, self.remote_tab.profiles, prof.user if prof else "", prof.port if prof else ""))
 
     def show_run(self, row) -> None:
         """Shows a run listed on the Runs page in its workspace: a run on this computer on the Run page, a cluster run on the Cluster page (followed)."""

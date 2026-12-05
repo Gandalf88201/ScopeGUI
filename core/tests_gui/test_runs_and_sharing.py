@@ -53,17 +53,18 @@ def test_check_the_clusters_finds_runs_of_shared_projects_and_show_follows_them(
     assert win.tabs.currentIndex() == 4 and win.remote_tab.watching and win.remote_tab.watching["log"] == started["log"]
     remote.run_script(p, remote.stop_script(p, "water")); win.remote_tab.stop_watching()
 
-# ---- phase 3: a cluster folder used by two workspaces
-def test_two_workspaces_on_the_same_cluster_folder_are_warned(cluster, ready, tmp_path, monkeypatch):
+# ---- phase 3: a cluster environment used by two workspaces
+def test_two_workspaces_on_the_same_cluster_environment_are_warned(cluster, ready, tmp_path, monkeypatch):
+    """The environment file decides where Sources, Systems and Computations are: two workspaces that use it share them, whatever their project folders."""
     qapp(); env, info, inp = ready; p = cluster
     win, info_b = window_with_two_workspaces(env, info, inp, tmp_path, monkeypatch)
     tab = win.remote_tab
     tab.name.setText("hpc"); tab.host.setEditText(p.host); tab.scope_bin.setText(p.scope_bin); assert tab.save_profile()
     tab.root.setText(p.remote_root); tab.env_file.setText(p.remote_env)
-    assert workspaces.sharing("Project B", p.host, p.remote_root, tab.profiles) == []
-    win.ws_combo.setCurrentText("Default"); tab.select_profile("hpc"); tab.root.setText(p.remote_root + "/"); tab.env_file.setText(p.remote_env)
-    assert tab.shared == ["Project B"] and "Project B" in tab.hint.text() and "⚠" in tab.hint.text()          # a trailing slash is the same folder
-    tab.root.setText(p.remote_root + "_other"); assert tab.shared == [] and "⚠" not in tab.hint.text()
+    assert workspaces.sharing("Project B", p.host, p.remote_env, tab.profiles) == []
+    win.ws_combo.setCurrentText("Default"); tab.select_profile("hpc"); tab.root.setText(p.remote_root + "_elsewhere"); tab.env_file.setText(p.remote_env)
+    assert tab.shared == ["Project B"] and "Project B" in tab.hint.text() and "⚠" in tab.hint.text()          # another project folder, the same environment
+    tab.env_file.setText(p.remote_env + ".other"); assert tab.shared == [] and "⚠" not in tab.hint.text()
 
 # ---- phase 3: export and import
 def test_export_and_import_keep_everything_and_never_replace_a_connection(local, tmp_path):

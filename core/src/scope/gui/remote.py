@@ -35,11 +35,14 @@ class Profile:
         activate (str):     Optional shell line that makes `scope` available (for instance `module load scope` or
                             `source /path/activate scope`). Used when scope_bin is empty; `conda activate` often does not
                             work in a non-interactive shell.
-        remote_root (str):  Absolute project folder on the cluster. Its Sources, Systems and Computations subfolders must
-                            be the folders of the cluster environment.
+        remote_root (str):  Legacy: the project folder older versions asked for. Used only when no environment file is given (see work_dir).
         remote_env (str):   Absolute path of the cluster environment file (scope_env_<name>.npy).
         user (str):         Optional login name on the cluster (ssh -l). Empty: the one from ~/.ssh/config, else the local user name.
         port (str):         Optional SSH port (ssh -p), digits only. Empty: the one from ~/.ssh/config, else 22.
+        remote_sources, remote_systems, remote_computations (str):
+                            The Sources, Systems and Computations folders of the cluster environment, as Test connection read them
+                            from the environment file (any names, anywhere). Empty before a test: see cluster_dir. They belong to the
+                            workspace, never to a saved profile.
     """
     name:        str = ""
     host:        str = ""
@@ -49,6 +52,51 @@ class Profile:
     remote_env:  str = ""
     user:        str = ""
     port:        str = ""
+    remote_sources:      str = ""
+    remote_systems:      str = ""
+    remote_computations: str = ""
+
+## The three folders of a SCOPE environment: (kind, the name older versions of this window assumed inside the project folder)
+FOLDER_KINDS = (("sources", "Sources"), ("systems", "Systems"), ("computations", "Computations"))
+FOLDER_FIELDS = tuple(f"remote_{k}" for k, _ in FOLDER_KINDS)
+
+def cluster_dir(p: Profile, kind: str) -> str:
+    """The cluster folder of `kind` ('sources', 'systems' or 'computations'), without a trailing '/'. It is the folder the cluster
+    environment file names (read by Test connection), so its name and place are the environment's business. Before a test has read
+    the environment it is <project folder>/Sources|Systems|Computations, the layout older versions of this window assumed."""
+    value = getattr(p, f"remote_{kind}", "")
+    if value: return value.rstrip("/") or "/"
+    return p.remote_root.rstrip("/") + "/" + dict(FOLDER_KINDS)[kind]
+
+def system_dir(p: Profile, kind: str, system: str) -> str:
+    """<cluster folder of kind>/<system>: where SCOPE keeps that system's sources, system file or calculations."""
+    return f"{cluster_dir(p, kind)}/{system}"
+
+def work_dir(p: Profile) -> str:
+    """The folder where this window keeps its own files on the cluster: inputs/ (the uploaded input files) and logs/ (run logs, pid files,
+    locks). It is the folder of the cluster environment file, so every workspace that uses one environment shares one lock per system:
+    the same system can never run twice at once on the same Systems and Computations folders. (The project folder if no file is set.)"""
+    env = (p.remote_env or "").rstrip("/")
+    if not env: return p.remote_root.rstrip("/")
+    head = env.rsplit("/", 1)[0] if "/" in env else ""
+    return head or ("/" if env.startswith("/") else "~")
+
+def known_folders(p: Profile) -> bool:
+    """Whether the three folders come from the cluster environment (a Test connection read them), not from the old assumption."""
+    return all(getattr(p, f) for f in FOLDER_FIELDS)
+
+def folders_of(env_file: str, folders: dict) -> dict:
+    """The Profile fields for `folders` (what Test connection read: {'env', 'sources', 'systems', 'computations'}), or {} when they were
+    read from another environment file than `env_file` (the user changed it since: the folders are unknown until the next test)."""
+    if not folders or not env_file or folders.get("env") != env_file: return {}
+    out = {f"remote_{k}": str(folders.get(k) or "").rstrip("/") for k, _ in FOLDER_KINDS}
+    return out if all(out.values()) else {}
+
+def folders_from_probe(env_file: str, info: dict) -> dict:
+    """What to remember of a connection test: the environment's three folders, tagged with the environment file they come from. {} when the environment could not be read."""
+    env = (info or {}).get("env") or {}
+    if env.get("object_type") != "environment" or not all(env.get(k) for k, _ in FOLDER_KINDS): return {}
+    return {"env": env_file, **{k: str(env[k]).rstrip("/") for k, _ in FOLDER_KINDS}}
 
 SAFE_USER = re.compile(r"^[A-Za-z0-9_.][A-Za-z0-9_.-]*$")
 ## ssh options that take a value, so that the value is not taken for the host when an ssh command is pasted
@@ -116,11 +164,9 @@ def connection_problems(p: Profile) -> dict:
     return out
 
 def project_problems(p: Profile) -> dict:
-    """Problems of the project part (project folder and environment file on the cluster), per field. A workspace holds these."""
-    out = {}
-    if not p.remote_root: out["root"] = "Give the project folder on the cluster, for example ~/scope_project."
-    elif not is_remote_path(p.remote_root): out["root"] = "Write the path starting with / or ~/ , with no spaces and no $VARIABLES."
-    if not p.remote_env: out["env"] = "Give the cluster environment file, for example ~/scope_project/scope_env_cluster.npy."
+    """Problems of the project part (the environment file on the cluster), per field. A workspace holds it."""
+    out = {}                                                                ## (remote_root, the project folder of older versions, is no longer asked: the environment file decides)
+    if not p.remote_env: out["env"] = "Give the cluster environment file, for example ~/scope_env_cluster.npy (the file `scope config` made on the cluster)."
     elif not is_remote_path(p.remote_env): out["env"] = "Write the path starting with / or ~/ , with no spaces and no $VARIABLES."
     return out
 
@@ -147,6 +193,7 @@ def save_profile(p: Profile, connection_only: bool=False) -> None:
     """Saves a profile. With connection_only, the project fields already stored under that name are kept as they are (the project now
     belongs to each workspace; a profile saved by an older version keeps its own values, which its legacy workspace may still use)."""
     profiles = backend.load_gui_config().get("profiles", {}); data = asdict(p)
+    for f in FOLDER_FIELDS: data.pop(f, None)                                ## the folders of a cluster environment belong to the workspace
     if connection_only:
         old = profiles.get(p.name, {}); data["remote_root"], data["remote_env"] = old.get("remote_root", ""), old.get("remote_env", "")
     profiles[p.name] = data
@@ -424,7 +471,7 @@ except Exception as exc:
     out["scope_error"] = f"{type(exc).__name__}: {exc}"
 root, envfile = os.environ["SCOPE_GUI_ROOT"], os.environ["SCOPE_GUI_ENV"]
 out["root_exists"] = os.path.isdir(root)
-if out["root_exists"]: out["free_gb"] = round(shutil.disk_usage(root).free / 1e9, 1)
+if out["root_exists"]: out["free_gb"] = round(shutil.disk_usage(root).free / 1e9, 1); out["root_writable"] = os.access(root, os.W_OK | os.X_OK)
 out["tools"] = {t: bool(shutil.which(t)) for t in ("sbatch", "squeue", "sinfo", "scontrol", "qsub", "qstat", "module")}
 out["module_type"] = subprocess.run(["bash", "-lc", "type -t module"], capture_output=True, text=True).stdout.strip()
 out["env_exists"] = os.path.isfile(envfile)
@@ -435,6 +482,7 @@ if out["env_exists"] and "scope_error" not in out:
         out["env"] = {"object_type": getattr(env, "object_type", None), "name": getattr(env, "name", ""), "scheduler": getattr(env, "scheduler", ""), "sources": getattr(env, "sources_path", ""), "systems": getattr(env, "systems_path", ""), "computations": getattr(env, "computations_path", ""),
                       "queues": [q.name for q in getattr(env, "available_queues", [])], "g16": getattr(env, "g16_module", ""), "qe": getattr(env, "qe_module", "")}
         out["folders"] = {k: os.path.isdir(out["env"][k]) for k in ("sources", "systems", "computations")}
+        out["writable"] = {k: os.access(out["env"][k], os.W_OK | os.X_OK) for k in ("sources", "systems", "computations") if out["folders"][k]}
         out["software"] = {}
         def summarize(rep):
             ex, mod = rep["checks"].get("executable"), rep["checks"].get("module")
@@ -459,7 +507,7 @@ print("''' + MARKER + r'''" + json.dumps(out))
 
 def probe_script(p: Profile) -> str:
     """The bash script of the connection test. It only reads: it loads the environment file, lists folders and tries `module load`."""
-    lines = ["set -u", *activation_lines(p), f"export SCOPE_GUI_ROOT={shell_path(p.remote_root)} SCOPE_GUI_ENV={shell_path(p.remote_env)}",
+    lines = ["set -u", *activation_lines(p), f"export SCOPE_GUI_ROOT={shell_path(work_dir(p))} SCOPE_GUI_ENV={shell_path(p.remote_env)}",
              f"SCOPE={scope_program(p)}", 'PY="$(dirname "$(command -v "$SCOPE" 2>/dev/null || echo "$SCOPE")")/python"', '[ -x "$PY" ] || PY=python3', "\"$PY\" - <<'SCOPE_GUI_PY'", PROBE_PY.strip(), "SCOPE_GUI_PY"]
     return "\n".join(lines) + "\n"
 
@@ -535,6 +583,20 @@ def unavailable_software(lights: list, reports: list) -> list:
         if light and light.state in ("red", "grey"): out.append(f"{os.path.basename(r.path)} needs {light.name}, which is {light.short} on the cluster.")
     return out
 
+def folders_check(info: dict) -> Check:
+    """The 'Environment folders' line: the Sources, Systems and Computations folders named in the cluster environment file, whatever
+    their names and places (the environment decides; this window only uses them). Missing folders are a warning, as Upload creates
+    them; folders that cannot be written are a failure."""
+    env, exists, writable = info.get("env", {}), info.get("folders", {}), info.get("writable", {})
+    names = {k: str(env.get(k, "") or "").rstrip("/") for k, _ in FOLDER_KINDS}
+    if not all(names.values()): return Check("Environment folders", "fail", "The environment file does not name its Sources, Systems and Computations folders. Set them on the cluster with `scope config`.")
+    where = "; ".join(f"{label}: {names[k]}" for k, label in FOLDER_KINDS)
+    locked = [label for k, label in FOLDER_KINDS if exists.get(k) and not writable.get(k, True)]
+    gone   = [label for k, label in FOLDER_KINDS if not exists.get(k)]
+    if locked: return Check("Environment folders", "fail", f"{', '.join(locked)} cannot be written by you on the cluster. {where}")
+    if gone:   return Check("Environment folders", "warn", f"{', '.join(gone)} does not exist yet (Upload creates it). {where}")
+    return Check("Environment folders", "ok", where)
+
 def evaluate_probe(p: Profile, result: Result, local_version: str="", local_commit: tuple=("", "")) -> list:
     """Turns the output of the probe into the list of checks shown to the user. Explains, and does not guess.
 
@@ -558,7 +620,10 @@ def evaluate_probe(p: Profile, result: Result, local_version: str="", local_comm
         same = bool(local_version) and local_version == info.get("scope_version")
         note = "Version numbers match. A development install reports the same number for different code, so this cannot prove the code is identical." if same else f"Version here is {local_version or '?'}; SCOPE files may not load across versions."
         checks.append(Check("SCOPE on the cluster", "ok" if same else "warn", f"version {info.get('scope_version')} ({info.get('scope_file')}). {note}"))
-    checks.append(Check("Project folder", "ok" if info.get("root_exists") else "fail", expand_home(p.remote_root, info.get("home", "")) + (f" ({info.get('free_gb')} GB free)" if info.get("root_exists") else " does not exist")))
+    where = expand_home(work_dir(p), info.get("home", ""))
+    if not info.get("root_exists"): checks.append(Check("Run files", "fail", f"{where} (the folder of the environment file) does not exist"))
+    elif info.get("root_writable") is False: checks.append(Check("Run files", "fail", f"{where} (the folder of the environment file) cannot be written by you: the uploaded inputs and the run logs go to its inputs/ and logs/ folders"))
+    else: checks.append(Check("Run files", "ok", f"inputs/ and logs/ in {where}, next to the environment file ({info.get('free_gb')} GB free)"))
     if not info.get("env_exists"): checks.append(Check("Cluster environment file", "fail", f"{p.remote_env} not found. Create it on the cluster with `scope config`."))
     elif "env_error" in info: checks.append(Check("Cluster environment file", "fail", info["env_error"]))
     elif "env" in info:
@@ -571,11 +636,7 @@ def evaluate_probe(p: Profile, result: Result, local_version: str="", local_comm
                 needed = ["sbatch", "squeue", "sinfo"] if env["scheduler"] == "slurm" else ["qsub", "qstat"]
                 missing = [t for t in needed if not info["tools"].get(t)]
                 checks.append(Check("Scheduler commands", "fail" if missing else "ok", ("missing: " + ", ".join(missing)) if missing else ", ".join(needed) + " found"))
-            expected = {k: os.path.join(expand_home(p.remote_root, info.get("home", "")).rstrip("/"), v) + "/" for k, v in (("sources", "Sources"), ("systems", "Systems"), ("computations", "Computations"))}
-            off = [k for k in expected if os.path.normpath(env[k]) != os.path.normpath(expected[k])]
-            checks.append(Check("Folder layout", ("fail" if "systems" in off else "warn") if off else "ok", ("The environment's " + ", ".join(off) + " folder is not <project folder>/" + "/".join(v.capitalize() for v in off) + f". Fix it on the cluster with: scope-project {p.remote_root} --fix {p.remote_env}   (scope-project is next to scope-gui in the SCOPE folder; a backup of the environment file is kept)") if off else "Sources, Systems and Computations are inside the project folder"))
-            gone = [k for k, ok in info.get("folders", {}).items() if not ok]
-            if gone: checks.append(Check("Environment folders exist", "fail", "missing: " + ", ".join(gone)))
+            checks.append(folders_check(info))
             for light in lights_from_probe(info)[1:]: checks.append(Check(light.name, {"green": "ok", "amber": "warn", "red": "fail", "grey": "warn"}[light.state], light.detail))
     checks.append(Check("TMPDIR", "ok" if info.get("tmpdir") else "warn", info.get("tmpdir") or "TMPDIR is empty on the login node. SCOPE's job script needs it on the compute node (it uses ${TMPDIR:?}); ask the cluster support if jobs fail at once."))
     return checks
@@ -591,15 +652,14 @@ def rsync_argv(src: str, dst: str, dry_run: bool=False, excludes: list=None, p: 
 
 def upload_items(p: Profile, info: "backend.EnvInfo", system: str, inputs: list) -> list:
     """What an upload copies, as (local, remote, kind) triples. Generated calculation files are never part of it: SCOPE writes them on the cluster."""
-    root = p.remote_root.rstrip("/")
-    items = [(os.path.join(info.sources_path, system) + "/", f"{p.host}:{root}/Sources/{system}/", "sources"), (os.path.join(info.systems_path, system, f"{system}.npy"), f"{p.host}:{root}/Systems/{system}/{system}.npy", "system")]
+    root = work_dir(p)
+    items = [(os.path.join(info.sources_path, system) + "/", f"{p.host}:{system_dir(p, 'sources', system)}/", "sources"), (os.path.join(info.systems_path, system, f"{system}.npy"), f"{p.host}:{system_dir(p, 'systems', system)}/{system}.npy", "system")]
     items += [(i, f"{p.host}:{root}/inputs/", "input") for i in inputs]
     return items
 
 def download_items(p: Profile, info: "backend.EnvInfo", system: str) -> list:
     """What a download copies: the calculations folder and the system file of the cluster."""
-    root = p.remote_root.rstrip("/")
-    return [(f"{p.host}:{root}/Computations/{system}/", os.path.join(info.computations_path, system) + "/", "computations"), (f"{p.host}:{root}/Systems/{system}/{system}.npy", os.path.join(info.systems_path, system) + "/", "system")]
+    return [(f"{p.host}:{system_dir(p, 'computations', system)}/", os.path.join(info.computations_path, system) + "/", "computations"), (f"{p.host}:{system_dir(p, 'systems', system)}/{system}.npy", os.path.join(info.systems_path, system) + "/", "system")]
 
 def duplicate_names(paths: list) -> list:
     """File names that occur more than once in `paths`. Inputs are uploaded side by side into <project>/inputs, so two files with one name would replace each other."""
@@ -607,8 +667,9 @@ def duplicate_names(paths: list) -> list:
     return sorted({n for n in names if names.count(n) > 1})
 
 def remote_dirs_script(p: Profile, system: str) -> str:
-    root = shell_path(p.remote_root.rstrip("/")); s = shlex.quote(system)
-    return f"mkdir -p {root}/Sources/{s} {root}/Systems/{s} {root}/Computations/{s} {root}/inputs\n"
+    """Creates, on the cluster, the system's folder inside each of the environment's three folders, and the inputs folder."""
+    dirs = [system_dir(p, k, system) for k, _ in FOLDER_KINDS] + [work_dir(p) + "/inputs"]
+    return "mkdir -p " + " ".join(shell_path(d) for d in dirs) + "\n"
 
 ##### without rsync (Windows): tar through ssh #####
 ## Windows 10 and 11 come with ssh and tar but not rsync. Files then travel as a tar stream over one ssh command per batch: whole files,
@@ -701,22 +762,23 @@ def sync(items: list, dry_run: bool, p: "Profile | None"=None) -> list:
 ##############
 KEEP_GOING_POLL, KEEP_GOING_ROUNDS = 300, 30                                  ## keep going: look at the queue every 5 minutes, at most 30 runs
 
-def queued_count_lines(root: str, system: str) -> list:
+def queued_count_lines(root: str, system: str, comp: str="") -> list:
     """Bash function `scope_gui_queued`: prints how many jobs of `system` are in the scheduler queue (0 without a scheduler, -1 when the
     queue cannot be read). It reads the queue with the same lines as the Runs page (_QUEUE_LINES: Slurm, SGE) and counts, like
-    jobs_by_system, the jobs that run in <project>/Computations/<system>/ (as written or with links resolved), or, when the scheduler gives
-    no folder, the jobs whose name is the system's or starts with '<system>_'."""
-    body = "\n".join("    " + l for l in _QUEUE_LINES)
-    return ["scope_gui_queued() {", f"  ROOT={root}; S={shlex.quote(system)}; n=0",
+    jobs_by_system, the jobs that run in <Computations>/<system>/ (as written or with links resolved), or, when the scheduler gives
+    no folder, the jobs whose name is the system's or starts with '<system>_'. `comp` is the environment's Computations folder, already
+    quoted for the shell (cluster_dir); '' means <root>/Computations."""
+    body = "\n".join("    " + l for l in _QUEUE_LINES); comp = comp or '"$ROOT"/Computations'
+    return ["scope_gui_queued() {", f"  ROOT={root}; COMP={comp}; S={shlex.quote(system)}; n=0",
             "  out=$( {", body, "  } 2>/dev/null ) || true",
             f'  kind=$(printf "%s\\n" "$out" | sed -n "s/^{QUEUELINE} //p" | head -n 1)',
             '  case "$kind" in slurm|sge) ;; none) echo 0; return 0;; *) echo -1; return 0;; esac',
-            f'  RR=$(printf "%s\\n" "$out" | sed -n "s/^{REALROOT} //p" | head -n 1)',
+            f'  RC=$(printf "%s\\n" "$out" | sed -n "s/^{REALCOMP} //p" | head -n 1)',
             "  while IFS= read -r line; do",
             f'    case "$line" in "{JOBLINE} "*) ;; *) continue;; esac',
             f'    rest=${{line#{JOBLINE} }}; name=$(printf "%s" "$rest" | cut -d"|" -f3); wd=$(printf "%s" "$rest" | cut -d"|" -f4); rd=$(printf "%s" "$rest" | cut -d"|" -f5); hit=0',
-            '    for d in "$wd" "$rd"; do [ -n "$d" ] || continue; for r in "$ROOT" "$RR"; do [ -n "$r" ] || continue',
-            '      case "$d/" in "$r/Computations/$S/"*) hit=1;; esac; done; done',
+            '    for d in "$wd" "$rd"; do [ -n "$d" ] || continue; for c in "$COMP" "$RC"; do [ -n "$c" ] || continue',
+            '      case "$d/" in "$c/$S/"*) hit=1;; esac; done; done',
             '    if [ "$hit" = 0 ] && [ -z "$wd$rd" ]; then case "$name" in "$S"|"$S"_*) hit=1;; esac; fi',
             '    if [ "$hit" = 1 ]; then n=$((n+1)); fi',
             "  done <<SCOPE_GUI_QUEUE_EOF", "$out", "SCOPE_GUI_QUEUE_EOF", '  echo "$n"', "}"]
@@ -765,9 +827,24 @@ def refused_lines(text: str) -> list:
     pat = re.compile(REFUSED_RE)
     return list(dict.fromkeys(l.strip() for l in text.splitlines() if pat.search(l.strip()) and not l.startswith(RUN_NOTE)))
 
+## For a SCOPE on the cluster without `set_path --from_env`: the same change (System.set_paths_from_environment, then save) with its Python.
+REPOINT_PY = ("import sys\nfrom scope.read_write import load_binary\ne = load_binary(sys.argv[1]); s = load_binary(e.systems_path + sys.argv[2] + '/' + sys.argv[2] + '.npy')\n"
+              "if not s.set_paths_from_environment(e, create_folders=True): sys.exit('the folders of ' + sys.argv[1] + ' could not be applied to ' + sys.argv[2])\n"
+              "s.save(s.system_file); print('System paths set from the environment: ' + s.system_file)")
+
+def set_path_lines(p: Profile, env: str, s: str) -> list:
+    """Bash that points the uploaded system to the cluster environment's folders: `scope set_path --from_env`, or, where SCOPE is
+    older, REPOINT_PY with SCOPE's Python. env and s are already quoted for the shell."""
+    scope = scope_program(p)
+    return [f"if {scope} set_path --help 2>/dev/null | grep -q -- --from_env; then {scope} set_path -n {env} -s {s} --from_env",
+            f'else PY="$(dirname "$(command -v {scope} 2>/dev/null || echo {scope})")/python"; [ -x "$PY" ] || PY=python3; "$PY" -c {shlex.quote(REPOINT_PY)} {env} {s}; fi']
+
 def run_script_text(p: Profile, system: str, remote_inputs: list, quiet: bool=False, verbose: bool=False, errors: bool=False, set_path: bool=True,
                     keep_going: bool=False, poll: int=KEEP_GOING_POLL, rounds: int=KEEP_GOING_ROUNDS) -> str:
-    """The script for `scope run` on the cluster. It first runs `scope set_path` from the project folder, so the paths inside the uploaded system point to the cluster folders.
+    """The script for `scope run` on the cluster. It first runs `scope set_path --from_env`, so the paths inside the uploaded system point
+    to the folders of the cluster environment (whatever their names). Before the run SCOPE would only re-point a system whose stored folders
+    do not exist; folders that exist elsewhere (an older project) would be used as they are, so the system is always re-pointed here.
+    A SCOPE on the cluster too old to know --from_env gets the same change from its own Python (set_paths_from_environment).
 
     keep_going: one `scope run` submits only the jobs that are ready and ends; a job that waits for another (freq after opt) is submitted
     by a later run. With keep_going the script stays: after each `scope run` it counts this system's jobs in the queue; none left means
@@ -776,15 +853,15 @@ def run_script_text(p: Profile, system: str, remote_inputs: list, quiet: bool=Fa
 
     Either way `scope run` goes through scope_gui_run_lines: the script ends with scope run's own exit code when it fails, and with
     EXIT_REFUSED when the scheduler refused a job even though scope run ended with 0 (a SCOPE older than the fix that reports it)."""
-    scope = scope_program(p); root = shell_path(p.remote_root.rstrip("/")); env = shell_path(p.remote_env); s = shlex.quote(system)
+    scope = scope_program(p); root = shell_path(work_dir(p)); env = shell_path(p.remote_env); s = shlex.quote(system)
     flags = " ".join(f for f, on in (("-q", quiet), ("-v", verbose), ("-e", errors)) if on)
     lines = ["set -e", "export TERM=dumb PYTHONUNBUFFERED=1", *activation_lines(p), f"cd {root}"]
-    if set_path: lines.append(f"{scope} set_path -n {env} -s {s}")
+    if set_path: lines += set_path_lines(p, env, s)
     run = f"{scope} run -n {env} -s {s} -i " + " ".join(shell_path(i) for i in remote_inputs) + (f" {flags}" if flags else "")
     lines += scope_gui_run_lines(run)
     if not keep_going: return "\n".join(lines + ["scope_gui_run"]) + "\n"
     minutes = f"{poll // 60} minute(s)" if poll >= 60 else f"{poll} s"
-    lines += queued_count_lines(root, system) + [
+    lines += queued_count_lines(root, system, shell_path(cluster_dir(p, "computations"))) + [
         "ROUND=1; SEEN=0", "while :; do",
         f'  echo "{KEEP_GOING} run $ROUND ($(date "+%Y-%m-%d %H:%M")): scope run"', "  scope_gui_run", "  N=$(scope_gui_queued)",
         '  if [ "$N" -gt 0 ]; then SEEN=1; fi',
@@ -816,7 +893,7 @@ def pid_name(system: str) -> str:
 ## Shell lines shared by the run scripts. `alive PID NAME` is true when PID runs and is the wrapper of a run of NAME (its command line holds
 ## the log path): a pid left in a file by a run that died hard can be reused by another program, which must not be taken for the run.
 def _common(p: Profile, system: str="") -> list:
-    lines = [f"ROOT={shell_path(p.remote_root.rstrip('/'))}",
+    lines = [f"ROOT={shell_path(work_dir(p))}", f"SYSD={shell_path(cluster_dir(p, 'systems'))}", f"COMP={shell_path(cluster_dir(p, 'computations'))}",
              'alive() { kill -0 "$1" 2>/dev/null || return 1; command -v ps >/dev/null 2>&1 || return 0; ps -ww -p "$1" -o args= 2>/dev/null | grep -qF -- "/logs/run_$2_"; }']
     if system: lines += [f"N={pid_name(system)}", 'PIDF="$ROOT"/logs/run_"$N".pid', 'LOCK="$ROOT"/logs/run_"$N".lock']
     return lines
@@ -827,16 +904,17 @@ def detached_run_script(p: Profile, system: str, remote_inputs: list, quiet: boo
 
     One run per system at a time: the lock is a folder (`mkdir` is atomic, so two starts at the same moment cannot both get it). The run is
     started with nohup in its own process group (setsid, or job control where setsid is missing), reads no input, and writes to
-    <project>/logs/run_<system>_<time>.log; its pid is kept in <project>/logs/run_<system>.pid. When it ends, or is stopped, it appends
+    <work_dir>/logs/run_<system>_<time>.log; its pid is kept in <work_dir>/logs/run_<system>.pid (work_dir: the folder of the cluster
+    environment file, so all workspaces of one environment share the lock of each system). When it ends, or is stopped, it appends
     `__SCOPE_GUI_EXIT__ <code>` to the log and removes the pid file and the lock. If the connection drops, the run goes on.
     Prints `__SCOPE_GUI_STARTED__ <pid> <log>`, or `__SCOPE_GUI_BUSY__ <pid>` if a run of that system is active (`starting` when another start holds the lock).
     check_files (the Run button): first checks, in the same connection, what `scope set_path` and `scope run` will need, and starts nothing
     when one is missing, printing `__SCOPE_GUI_MISSING__ <kind> <path>` for each:
-      envdir  the environment file keeps its systems in <path>, not in <project>/Systems where Upload puts them (an environment of
-              another project folder: SCOPE would never find the uploaded system);
+      envdir  the environment file keeps its systems in <path>, not in the Systems folder Upload used (cluster_dir: the one the last
+              Test connection read; the environment file was changed or replaced since): SCOPE would not find the uploaded system;
       system  the system file is not where SCOPE reads it (<environment's Systems>/<system>/<system>.npy): not uploaded yet;
       input   an input file is not uploaded.
-    The environment is read with SCOPE's own Python, as the connection test does; if that fails, <project>/Systems is assumed.
+    The environment is read with SCOPE's own Python, as the connection test does; if that fails, the folder Upload used is assumed.
     """
     import time
     from scope.gui.backend import unique_stamp
@@ -851,8 +929,8 @@ def detached_run_script(p: Profile, system: str, remote_inputs: list, quiet: boo
         check = ["MISSING=0",
                  f'SYS="$({act}SCOPE={scope_program(p)}; PY="$(dirname "$(command -v "$SCOPE" 2>/dev/null || echo "$SCOPE")")/python"; [ -x "$PY" ] || PY=python3; '
                  f'"$PY" -c {shlex.quote(read_env)} {shell_path(p.remote_env)} 2>/dev/null | tail -n 1)" || SYS=""',
-                 '[ -n "$SYS" ] || SYS="$ROOT"/Systems', 'SYS="${SYS%/}"',
-                 'A="$(cd "$SYS" 2>/dev/null && pwd -P || echo "$SYS")"; B="$(cd "$ROOT"/Systems 2>/dev/null && pwd -P || echo "$ROOT"/Systems)"',
+                 '[ -n "$SYS" ] || SYS="$SYSD"', 'SYS="${SYS%/}"',
+                 'A="$(cd "$SYS" 2>/dev/null && pwd -P || echo "$SYS")"; B="$(cd "$SYSD" 2>/dev/null && pwd -P || echo "$SYSD")"',
                  f'[ "$A" = "$B" ] || {{ echo "{MISSING} envdir $SYS"; MISSING=1; }}',
                  f'[ -f "$SYS"/{q}/{q}.npy ] || {{ echo "{MISSING} system $SYS/"{q}/{q}.npy; MISSING=1; }}',
                  *[f'[ -f {shell_path(i)} ] || {{ echo "{MISSING} input "{shell_path(i)}; MISSING=1; }}' for i in remote_inputs],
@@ -911,6 +989,7 @@ def stop_script(p: Profile, system: str) -> str:
     return "\n".join([*_common(p, system), 'if [ -f "$PIDF" ] && alive "$(cat "$PIDF")" "$N"; then PID=$(cat "$PIDF"); kill -TERM -- -"$PID" 2>/dev/null || kill -TERM "$PID" 2>/dev/null; echo stopped; else echo "no run"; fi']) + "\n"
 
 LASTLINE, QUEUELINE, JOBLINE, REALROOT, UNREADLINE = "__SCOPE_GUI_LAST__", "__SCOPE_GUI_QUEUE__", "__SCOPE_GUI_JOB__", "__SCOPE_GUI_REALROOT__", "__SCOPE_GUI_UNREAD__"
+REALCOMP = "__SCOPE_GUI_REALCOMP__"                                         ## the environment's Computations folder with every link resolved
 MAX_UNREAD = 1000                                                           ## counted at most, so a huge folder never slows the check
 
 ## Outputs SCOPE has not read yet. SCOPE reads (registers) the output of a calculation only when it runs again, and saves the system file
@@ -921,9 +1000,9 @@ MAX_UNREAD = 1000                                                           ## c
 ## Runs page shows; the log name is the pid_name() form, made here with tr, so a name with non-ASCII letters is skipped), heavy working
 ## folders (*.save, scope.*) are not walked, and the scan of each system stops after 10 s where `timeout` exists.
 _UNREAD_LINES = ['T=""; command -v timeout >/dev/null 2>&1 && T="timeout 10"',
-                 'for d in "$ROOT"/Systems/*/; do s=$(basename "$d"); y="$d$s.npy"; { [ -f "$y" ] && [ -d "$ROOT/Computations/$s" ]; } || continue',
+                 'for d in "$SYSD"/*/; do s=$(basename "$d"); y="$d$s.npy"; { [ -f "$y" ] && [ -d "$COMP/$s" ]; } || continue',
                  "  N=$(printf '%s' \"$s\" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_'); ls \"$ROOT\"/logs/run_\"$N\"_*.log >/dev/null 2>&1 || continue",
-                 "  n=$(( $($T find \"$ROOT/Computations/$s\" \\( -name '*.save' -o -name 'scope.*' \\) -prune -o -type f -newer \"$y\" -print 2>/dev/null | head -n " + str(MAX_UNREAD) + " | wc -l) ))",
+                 "  n=$(( $($T find \"$COMP/$s\" \\( -name '*.save' -o -name 'scope.*' \\) -prune -o -type f -newer \"$y\" -print 2>/dev/null | head -n " + str(MAX_UNREAD) + " | wc -l) ))",
                  f'  if [ "$n" -gt 0 ]; then echo "{UNREADLINE} $n $s"; fi; done']
 
 ## The jobs of the user in the scheduler queue, one `JOBLINE id|state|name|working folder|its physical path` line each (empty folders when
@@ -942,6 +1021,7 @@ _SGE_LINES = r"""  if Q=$(qstat -r -u "$U" 2>/dev/null); then echo "__Q__ sge"
 
 _QUEUE_LINES = ['U=${USER:-$(id -un)}',
                 f'echo "{REALROOT} $(cd "$ROOT" 2>/dev/null && pwd -P)"',
+                f'echo "{REALCOMP} $(cd "${{COMP:-$ROOT/Computations}}" 2>/dev/null && pwd -P)"',
                 'if command -v squeue >/dev/null 2>&1; then',
                 '  if Q=$(squeue -h -u "$U" -o "%i|%T|%j|%Z" 2>/dev/null); then echo "' + QUEUELINE + ' slurm"',
                 '    printf "%s\\n" "$Q" | while IFS= read -r l; do [ -n "$l" ] || continue; wd=${l##*|}; rd=$(cd "$wd" 2>/dev/null && pwd -P); echo "' + JOBLINE + ' $l|$rd"; done',
@@ -990,10 +1070,12 @@ def log_system(path: str) -> str:
 def parse_runs(stdout: str) -> dict:
     """{'active': [(system, pid, log)], 'logs': [paths, newest first], 'last': {system: (newest log, exit code or None)},
         'scheduler': 'slurm', 'sge', 'other' (one this window cannot read), 'none', 'error' or None (not asked),
-        'jobs': [QueuedJob], 'root_real': the project folder with every link resolved ('' if unknown),
+        'jobs': [QueuedJob], 'root_real': the project folder with every link resolved ('' if unknown), 'comp_real': the same for the
+        environment's Computations folder,
         'unread': {system folder name: number of files SCOPE has not read yet (at most MAX_UNREAD)}}"""
-    active, logs, last, scheduler, jobs, root_real, unread = [], [], {}, None, [], "", {}
+    active, logs, last, scheduler, jobs, root_real, unread, comp_real = [], [], {}, None, [], "", {}, ""
     for line in stdout.splitlines():
+        if line.startswith(REALCOMP): comp_real = line[len(REALCOMP):].strip(); continue
         if line.startswith(RUNLINE):
             parts = line.split()
             if len(parts) >= 5 and parts[3] == "1": active.append((parts[1], parts[2], parts[4]))
@@ -1017,7 +1099,7 @@ def parse_runs(stdout: str) -> dict:
             rest = fields[3] if len(fields) > 3 else ""
             workdir, _, realdir = rest.rpartition("|") if "|" in rest else (rest, "", "")
             jobs.append(QueuedJob(fields[0].strip(), fields[1].strip(), fields[2].strip(), workdir.strip(), realdir.strip()))
-    return {"active": active, "logs": logs, "last": last, "scheduler": scheduler, "jobs": jobs, "root_real": root_real, "unread": unread}
+    return {"active": active, "logs": logs, "last": last, "scheduler": scheduler, "jobs": jobs, "root_real": root_real, "unread": unread, "comp_real": comp_real}
 
 def unread_count(found: dict, system: str) -> int:
     """Files of `system` (its name or its pid_name() form) that SCOPE has not read yet, from what list_runs_script found."""
@@ -1030,32 +1112,36 @@ def unread_text(n: int, system: str) -> str:
             "SCOPE reads outputs when it runs again: press Run on the cluster again, then Download results… with the system file; "
             "or download the outputs and run the system on this computer.")
 
-def jobs_by_system(jobs: list, root: str, systems: "Iterable[str]"=(), root_real: str="") -> dict:
-    """{system: [QueuedJob]} for the jobs that belong to the project in `root`.
+def jobs_by_system(jobs: list, root: str, systems: "Iterable[str]"=(), root_real: str="", comp: str="", comp_real: str="") -> dict:
+    """{system: [QueuedJob]} for the jobs that belong to the project in `root`, whose calculations are in `comp` (the environment's
+    Computations folder; '' means <root>/Computations).
 
-    A job that runs in <root>/Computations/<system>/… belongs to that system. A job elsewhere in the project, or one whose folder could not
+    A job that runs in <comp>/<system>/… belongs to that system. A job elsewhere in the project, or one whose folder could not
     be read, is matched by its name, which SCOPE starts with the system name (`<system>_<workflow>_<job>_r<n>`), against `systems`.
-    A job whose folder is outside the project belongs to another project and is left out. The folders are compared as written and with
-    their links resolved (`root_real`, the job's realdir), so a project reached through a link (/home → /gpfs/home) still finds its jobs."""
+    A job whose folder is outside the project and its Computations folder belongs to another project and is left out. The folders are
+    compared as written and with their links resolved (`root_real`, `comp_real`, the job's realdir), so a project reached through a link
+    (/home → /gpfs/home) still finds its jobs."""
     roots = [r for r in dict.fromkeys(x.rstrip("/") for x in (root, root_real)) if r]; out = {}
+    if comp: comps = [c for c in dict.fromkeys(x.rstrip("/") for x in (comp, comp_real)) if c]
+    else:    comps = [r + "/Computations" for r in roots]
     names = sorted(set(systems), key=len, reverse=True)                     ## the longest name first: 'water_2' before 'water'
     for job in jobs:
         dirs = [d.rstrip("/") for d in (job.workdir, job.realdir) if d]
         system, inside = "", False
         for d in dirs:
-            for r in roots:
+            for r in roots + comps:
                 if d == r or d.startswith(r + "/"): inside = True
-                comp = r + "/Computations/"
-                if not system and d.startswith(comp): system = d[len(comp):].split("/")[0]
+            for c in comps:
+                if not system and d.startswith(c + "/"): system = d[len(c) + 1:].split("/")[0]
         if system: out.setdefault(system, []).append(job); continue
         if dirs and not inside: continue
         for s in names:
             if job.name == s or job.name.startswith(s + "_"): out.setdefault(s, []).append(job); break
     return out
 
-def queued_jobs(found: dict, root: str, system: str) -> list:
-    """The jobs of one system in the queue, from what list_runs_script found."""
-    return jobs_by_system(found.get("jobs", []), root, [system], found.get("root_real", "")).get(system, [])
+def queued_jobs(found: dict, root: str, system: str, comp: str="") -> list:
+    """The jobs of one system in the queue, from what list_runs_script found. `comp`: the environment's Computations folder (cluster_dir)."""
+    return jobs_by_system(found.get("jobs", []), root, [system], found.get("root_real", ""), comp, found.get("comp_real", "")).get(system, [])
 
 def jobs_summary(jobs: list) -> str:
     """'2 running, 1 pending' (running first, then pending, then any other state), or '' for no job."""
@@ -1064,42 +1150,13 @@ def jobs_summary(jobs: list) -> str:
     order = ["running", "pending"] + sorted(k for k in counts if k not in ("running", "pending"))
     return ", ".join(f"{counts[k]} {k}" for k in order if counts.get(k))
 
-#############################
-### Project folder set-up ###
-#############################
-def project_setup_script(p: Profile, folder: str, mode: str, env_file: str, name: str="", force: bool=False, dry_run: bool=True) -> str:
-    """Bash for the cluster: runs scope_project.py (sent inside the script) with SCOPE's Python, as the scope-project command would.
-
-    Parameters:
-        folder (str):    The project folder on the cluster (~ allowed).
-        mode (str):      'from' (a new environment file for the folder, copying queues and modules from env_file), 'fix' (change env_file in place) or 'check'.
-        env_file (str):  The environment file to copy from, fix or check.
-        name (str):      Name of the new environment ('' = the folder's name).
-        force (bool):    Replace an existing file (a backup is kept), or fix although the old folders hold data.
-        dry_run (bool):  Only say what would be done.
-
-    Returns:
-        str: the script. Its output ends with one line '__SCOPE_PROJECT__{json}' (see parse_project_setup).
-    """
-    from scope.gui import scope_project
-    if mode not in ("from", "fix", "check"): raise ValueError(f"unknown mode {mode!r}")
-    with open(scope_project.__file__, encoding="utf-8") as fh: source = fh.read()
-    args = [shell_path(folder), f"--{mode}", shell_path(env_file)] + (["--name", shlex.quote(name)] if name else []) + (["--force"] if force else []) + (["--dry-run"] if dry_run else []) + ["--json"]
-    return "\n".join(["set -u", *activation_lines(p), f"SCOPE={scope_program(p)}", 'PY="$(dirname "$(command -v "$SCOPE" 2>/dev/null || echo "$SCOPE")")/python"', '[ -x "$PY" ] || PY=python3',
-                      f"\"$PY\" - {' '.join(args)} <<'SCOPE_GUI_PY'", source.rstrip(), "SCOPE_GUI_PY"]) + "\n"
-
-def parse_project_setup(stdout: str) -> dict:
-    """The outcome printed by scope_project.py with --json ({} if there is none): mode, root, target, code, changed, error, leftovers, before, after…"""
-    from scope.gui.scope_project import MARKER as PROJECT_MARKER
-    for line in reversed(stdout.splitlines()):
-        if line.startswith(PROJECT_MARKER):
-            try: return json.loads(line[len(PROJECT_MARKER):])
-            except ValueError: return {}
-    return {}
-
+#####################################
+### Missing cluster environment ###
+#####################################
 def needs_project_setup(checks: list, probe: dict) -> bool:
-    """Whether the last connection test calls for Set up this folder…: SCOPE runs on the cluster, but the environment file is missing,
-    is not an environment, or its folders are not the project folder's Sources, Systems and Computations."""
+    """Whether the last connection test found SCOPE on the cluster but no usable environment file (missing, or not an environment).
+    The page then says how to make one (`scope config` on the cluster) or to give an existing one. The GUI never copies an environment:
+    where an environment keeps its folders is its own business (any names and places are accepted)."""
     if not probe or "scope_error" in probe: return False
     by = {c.name: c for c in checks}
-    return (not probe.get("env_exists")) or ("env_error" in probe) or (by.get("Cluster environment file") is not None and by["Cluster environment file"].status == "fail") or (by.get("Folder layout") is not None and by["Folder layout"].status != "ok")
+    return (not probe.get("env_exists")) or ("env_error" in probe) or (by.get("Cluster environment file") is not None and by["Cluster environment file"].status == "fail")

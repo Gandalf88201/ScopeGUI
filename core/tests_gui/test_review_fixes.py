@@ -159,6 +159,7 @@ def test_inputs_with_the_same_file_name_are_refused(local, tmp_path, monkeypatch
     for folder in ("A", "B"):
         d = tmp_path / folder; d.mkdir(); f = d / "opt.scope"; f.write_text(JOB.replace("'demo'", f"'{folder.lower()}'")); win.session.add_inputs([str(f)])
     tab.name.setText("fake"); tab.host.setEditText("h"); tab.scope_bin.setText("/s"); tab.root.setText("~/p"); tab.env_file.setText("~/p/e.npy"); tab.system.setCurrentText("water")
+    from test_remote import folders_for; tab.folders = folders_for(remote.Profile("fake", "h", "/s", "", "~/p", "~/p/e.npy"))      # as after Test connection
     tab.upload(preview=True); tab.run_remote()
     assert len(warned) == 2 and "opt.scope" in warned[0] and sent == []                        # nothing reached the cluster
 

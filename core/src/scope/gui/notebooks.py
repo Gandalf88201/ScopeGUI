@@ -258,8 +258,11 @@ def jupyter_missing() -> str:
 
 def jupyter_command(path: str, root: str) -> tuple:
     """(program, args) that start Jupyter Lab on `path`, serving `root`, with the Python of this window, so the notebook gets the same SCOPE
-    and add-ons. The kernel named python3 then runs this Python too (Jupyter replaces a kernel command 'python' by its own interpreter)."""
-    return sys.executable, ["-m", "jupyter", "lab", f"--ServerApp.root_dir={root}", path]
+    and add-ons. The kernel named python3 then runs this Python too (Jupyter replaces a kernel command 'python' by its own interpreter).
+    `-m jupyterlab` and not `-m jupyter lab`: the latter starts the small jupyter-lab(.exe) launcher pip writes, and Windows' Smart App
+    Control (or a company's application policy) blocks such unsigned launchers ("WinError 4551 ... An Application Control policy has
+    blocked this file"). The Python that runs this window is allowed, and it can start JupyterLab by itself."""
+    return sys.executable, ["-m", "jupyterlab", f"--ServerApp.root_dir={root}", path]
 
 def jupyter_environment(base: dict) -> dict:
     """Environment for Jupyter Lab, so that it uses only what this Python's environment installed:

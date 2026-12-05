@@ -10,6 +10,7 @@ from test_runs_outlive_window import until
 
 SCOPE = """#!/bin/bash
 # Fake scope: records each call. The first `run` submits a job of 'water' (the queue shows it for COUNT looks); with EVERY, every run does.
+[ "$1 $2" = "set_path --help" ] && { echo "  --from_env"; exit 0; }       # a SCOPE that knows set_path --from_env
 D=$(dirname "$0"); echo "$*" >> "$D/calls"
 [ "$1" = set_path ] && { echo "set_path ok"; exit 0; }
 n=$(grep -c "^run" "$D/calls")
@@ -95,6 +96,7 @@ def test_the_cluster_page_offers_it_and_says_so(cluster, local, tmp_path, monkey
     win = MainWindow(); win.session.set_environment(env, info); tab = win.remote_tab
     inp = tmp_path / "opt.scope"; inp.write_text(JOB); win.session.add_inputs([str(inp)])
     tab.name.setText("fake"); tab.host.setEditText(cluster.host); tab.scope_bin.setText(cluster.scope_bin); tab.root.setText(cluster.remote_root); tab.env_file.setText(cluster.remote_env)
+    from test_remote import folders_for; tab.folders = folders_for(cluster)                # as after Test connection
     assert tab.save_profile(); tab.refresh_systems(); tab.system.setCurrentText("water")
     assert not tab.keep_going.isChecked()                                       # off by default: one run, as before
     tab.run_remote(); assert asked and "Keep going" not in asked[-1]

@@ -80,6 +80,7 @@ def test_the_download_dialog_warns_that_the_system_file_lacks_those_results(loca
     assert transfer.unread(listing) == ["demo/opt_r1.log"] and transfer.unread({"files": listing["files"]}) == []
     win = MainWindow(); win.session.set_environment(env, info); tab = win.remote_tab
     tab.name.setText("fake"); tab.host.setEditText(cluster.host); tab.scope_bin.setText(cluster.scope_bin); tab.root.setText(cluster.remote_root); tab.env_file.setText(cluster.remote_env)
+    from test_remote import folders_for; tab.folders = folders_for(cluster)                # as after Test connection
     assert tab.save_profile(); tab.refresh_systems()
     dialog = tab.open_download(system="water"); t0 = time.time()
     while (dialog.busy or not dialog.listing) and time.time() - t0 < 30: app.processEvents(); time.sleep(0.02)

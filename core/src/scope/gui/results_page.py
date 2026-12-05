@@ -813,9 +813,10 @@ class ResultsTab(QWidget):
         else: self.say("Nothing to copy in this tab yet.", "warn")
 
     def has_cluster(self) -> bool:
-        """Whether this workspace has a cluster project to download from (a profile and a project folder on the Cluster page)."""
+        """Whether this workspace has a cluster project to download from (a profile and a cluster environment file on the Cluster page;
+        the project folder of older versions also counts)."""
         tab = getattr(self.window_, "remote_tab", None)
-        return bool(tab and tab.chooser.currentIndex() >= 0 and tab.project()[0])
+        return bool(tab and tab.chooser.currentIndex() >= 0 and any(tab.project()))
 
     def update_download_button(self) -> None:
         """Enabled whenever there is a cluster to download from: results computed there may not be in this computer's system file yet,

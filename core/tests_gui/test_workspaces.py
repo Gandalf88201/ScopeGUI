@@ -98,7 +98,7 @@ def test_each_workspace_keeps_its_environment_inputs_and_cluster_project(ready, 
     win.new_workspace()
     assert win.workspace.name == "Project B" and win.session.info is None and win.session.reports == []
     assert "No environment in this workspace yet" in win.env_tab.summary.toPlainText() and win.env_tab.sources.text() == ""      # nothing of A is left in the form
-    assert win.remote_tab.root.text() == "" and "~/scope_projects/Project_B" in win.remote_tab.root.placeholderText()
+    assert win.remote_tab.root.text() == "" and win.remote_tab.env_file.text() == ""
     assert not win.step_done("environment") and not win.step_done("pipeline")
     input_b = an_input(str(tmp_path / "b_inputs"), "freq", "other")
     win.session.set_environment(env_b, info_b); win.session.add_inputs([input_b]); win.remote_tab.root.setText("~/project_b")
@@ -175,7 +175,7 @@ def test_saving_a_profile_saves_the_connection_and_the_project_stays_with_the_wo
     win.new_workspace()
     assert tab.chooser.currentText() == "hpc" and tab.host.currentText() == p.host and tab.root.text() == ""           # same cluster, its own project folder
     tab.name.setText(""); assert not tab.save_profile() and "Profile name" in warned[-1]                              # a profile still needs its connection fields
-    assert "Project folder" in tab.hint.text()
+    assert "Environment file" in tab.hint.text() and "Project folder" not in tab.hint.text()
 
 def test_rename_and_delete_from_the_window(ready, monkeypatch):
     qapp(); from PySide6.QtWidgets import QInputDialog, QMessageBox

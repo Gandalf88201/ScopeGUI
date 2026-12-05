@@ -174,6 +174,7 @@ def test_download_missing_outputs_ticks_exactly_those_files(local, cluster):
     for name in ("opt_r1.log", "freq_r1.log", "opt_r1.chk"): open(os.path.join(comp, name), "w").write("x\n")
     win = MainWindow(); win.session.set_environment(env, info); tab = win.remote_tab
     tab.name.setText("fake"); tab.host.setEditText(cluster.host); tab.scope_bin.setText(cluster.scope_bin); tab.root.setText(cluster.remote_root); tab.env_file.setText(cluster.remote_env)
+    from test_remote import folders_for; tab.folders = folders_for(cluster)                # as after Test connection
     assert tab.save_profile() and "fake" in remote.load_profiles()
     tab.refresh_systems()
     dialog = tab.open_download(system="water", wanted=["demo/opt_r1.log", "demo/scf_r1.log"]); t0 = time.time()
@@ -356,7 +357,7 @@ def test_notebook_template_is_valid_code_even_with_windows_paths():
     assert "STATE = ('s', 'opt')" in code[3] and "PAIR = (('a', 'opt'), ('b', 'opt'))" in code[5]
     assert not any(".save(" in src for src in code) and "get_T12" not in "".join(code)                                       # read-only; no scope_sco writes
     program, args = notebooks.jupyter_command("/p/Notebooks/w.ipynb", "/p/Notebooks")
-    assert program == sys.executable and args[:3] == ["-m", "jupyter", "lab"] and "--ServerApp.root_dir=/p/Notebooks" in args and args[-1] == "/p/Notebooks/w.ipynb"
+    assert program == sys.executable and args[:2] == ["-m", "jupyterlab"] and "--ServerApp.root_dir=/p/Notebooks" in args and args[-1] == "/p/Notebooks/w.ipynb"
     env = notebooks.jupyter_environment({"A": "1"}); own = os.path.join(sys.prefix, "share", "jupyter", "lab")
     assert env["A"] == "1" and env["JUPYTER_PREFER_ENV_PATH"] == "1" and env["JUPYTERLAB_DIR"] == own                       # this environment's JupyterLab files only
     assert notebooks.jupyter_environment({"JUPYTERLAB_DIR": "/mine"})["JUPYTERLAB_DIR"] == "/mine"
@@ -471,7 +472,7 @@ def test_open_in_notebook_writes_it_and_starts_or_reuses_jupyter(local, tmp_path
     first = tab.open_notebook()
     assert first == os.path.join(folder, "water.ipynb") and os.path.isfile(first) and tab.jupyter is proc and tab.jupyter_running()
     program, args, jenv, log = started[0]
-    assert program == sys.executable and args[:3] == ["-m", "jupyter", "lab"] and f"--ServerApp.root_dir={folder}" in args and args[-1] == first and jenv["JUPYTER_PREFER_ENV_PATH"] == "1"
+    assert program == sys.executable and args[:2] == ["-m", "jupyterlab"] and f"--ServerApp.root_dir={folder}" in args and args[-1] == first and jenv["JUPYTER_PREFER_ENV_PATH"] == "1"
     second = tab.open_notebook()                                                                              # clicked again while Jupyter is still starting
     assert os.path.basename(second) == "water-2.ipynb" and len(started) == 1 and stopped == [] and "still starting" in tab.message.full_text()
     server.update(url="http://localhost:8899/", token="tok", pid=1, root_dir=folder); tab.poll_jupyter()     # it is up: the waiting notebook opens in it
