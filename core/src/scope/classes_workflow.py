@@ -156,14 +156,16 @@ class Branch(object):
     ### Registration ###
     ####################
     def register(self, debug: int=0):
-        """Registers pending Workflows and aggregates their completion and success status."""
+        """Refreshes pending Job and Workflow statuses and aggregates Branch completion and success."""
         previous_status = (self.isregistered, self.isgood, self.isfinished)
         if debug > 1: print("BRANCH.REGISTER: Registering Branch:", self.name)
         allgood     = True
         allfinished = True
         if len(self.workflows) > 0:
             for wrk in self.workflows:
-                if not wrk.isregistered:                 wrk.register(debug=debug)
+                # A saved Workflow can have a cached status while a child Job still needs evaluation.
+                if not wrk.isregistered or any(not job.isregistered for job in wrk.jobs):
+                    wrk.register(debug=debug)
                 if not wrk.isgood:                       allgood     = False
                 if not wrk.isfinished:                   allfinished = False
         else: 
@@ -263,6 +265,7 @@ class Workflow(object):
         if not exists:
             new_job = Job(job_data, _workflow=self)
             self.jobs.append(new_job)
+            self.isregistered = False
         return new_job 
 
     def remove_job(self, name=None, hierarchy=None):
@@ -381,6 +384,7 @@ class Job(object):
         type (str):                     Job type.
         hierarchy (int):                Execution order within the workflow.
         computations (list):            Computations created for the job.
+        isregistered (bool):            Whether the Job's aggregate status has been evaluated.
         requisites (list):              Jobs that must finish first.
         constrains (list):              Jobs that block this job.
 
@@ -1003,10 +1007,11 @@ class Job(object):
 ### Registration ###
 ####################
     def register(self, debug: int=0):
-        """Registers Computations and commits Job completion and convergence status.
+        """Registers available Computation outputs and evaluates Job completion and convergence.
 
-        Changed status marks the System for saving and the parent Workflow for
-        aggregate registration. Repeated checks of unchanged status do neither.
+        Sets isregistered once the Job's status has been evaluated. An empty Job
+        then has isregistered=True, isgood=False and isfinished=False. A change
+        in status marks the System for saving and the parent Workflow for reevaluation.
         """
         previous_status = (self.isregistered, self.isgood, self.isfinished, getattr(self,'isconverged',None))
         if debug > 1: print("JOB.REGISTER: Registering Job:", self.name)
@@ -1281,6 +1286,8 @@ class Computation(object):
         Uses new_qc_data and fills missing fields from old_qc_data. Keeps the
         assigned State names and any settings required by job_setup. When
         self.is_update is True, it also keeps the settings chosen for the retry.
+        Run 1 of a new rep_opt step takes the incoming SCF settings, including
+        the eigensolver, mixing parameters and iteration limit.
         """
         ## Updates qc_data
         self.qc_data          = new_qc_data
@@ -1302,7 +1309,7 @@ class Computation(object):
         # Restores stored recovery settings after merging the incoming QC settings.
         keep_settings = set()
         if self.is_update and self.software == 'qe':
-            keep_settings = {'mix_beta','mix_mode','mix_ndim','elec_maxstep'}
+            keep_settings = {'mix_beta','mix_mode','mix_ndim','elec_maxstep','diagonalization'}
         elif self.software == 'g16':
             if self.is_update: keep_settings.add('fctype')
             if self.type == 'opt' and self._job.job_setup == 'find_minimum':
@@ -1311,6 +1318,8 @@ class Computation(object):
                 keep_settings.update(get_g16_minimum_search_settings(self.step))
         for setting in keep_settings:
             if hasattr(old_qc_data,setting): self.qc_data._mod_attr(setting,getattr(old_qc_data,setting))
+            # Older QE inputs always used Davidson diagonalization.
+            elif setting == 'diagonalization': self.qc_data._mod_attr(setting,'david')
 
         # If changes were made to qc_data, the parent System is marked for saving.
         if self.qc_data != old_qc_data: 

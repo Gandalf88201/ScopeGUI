@@ -339,7 +339,7 @@ def run_task(sys_path: str, inp_paths: list, global_env: str | object, handle_er
 
             # Aggregate Computation status into the Job, Workflow and Branch.
             this_job.register(debug=0)
-        this_workflow.register(debug=0)
+            this_workflow.register(debug=0)
         this_branch.register(debug=0)
 
         if getattr(sys,'should_save',False):
