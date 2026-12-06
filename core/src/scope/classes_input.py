@@ -285,6 +285,7 @@ def check_qc_data(data: object, debug: int=0) -> None:
         - comp_type (G16): 'scf', 'opt', 'freq', 'ts', 'td' or 'tda'.
         - comp_type (QE): 'scf', 'opt', 'relax', 'vc-relax' or 'freq'.
         - cubeside (QE): finite positive number in Bohr. Required when generating an isolated molecule's input.
+        - diagonalization (QE): 'david' ('davidson'), 'cg', 'ppcg', 'paro', 'rmm-davidson' ('rmm' or 'rmm-diis'), or 'rmm-paro'.
         - opt_step_length (G16): positive integer for MaxStep, in units of 0.01 Bohr for Cartesian optimizations.
         - opt_maxstep (G16): positive integer for MaxCycles, the maximum number of geometry iterations per run.
 
@@ -305,10 +306,15 @@ def check_qc_data(data: object, debug: int=0) -> None:
             value = getattr(data,setting)
             if isinstance(value,bool) or not isinstance(value,(int,np.integer)) or value <= 0:
                 raise ValueError(f"CHECK_QC_DATA: {setting} must be a positive integer")
-    elif software == 'qe' and hasattr(data,'cubeside'):
-        side = data.cubeside
-        if isinstance(side,bool) or not isinstance(side,(int,float,np.integer,np.floating)) or not 0 < side <= sys.float_info.max:
-            raise ValueError("CHECK_QC_DATA: cubeside must be a finite positive number in Bohr")
+    elif software == 'qe':
+        if hasattr(data,'cubeside'):
+            side = data.cubeside
+            if isinstance(side,bool) or not isinstance(side,(int,float,np.integer,np.floating)) or not 0 < side <= sys.float_info.max:
+                raise ValueError("CHECK_QC_DATA: cubeside must be a finite positive number in Bohr")
+        solvers = ('david','davidson','cg','ppcg','paro','rmm','rmm-diis','rmm-davidson','rmm-paro')
+        solver = getattr(data,'diagonalization','david')
+        if not isinstance(solver,str) or solver.lower() not in solvers:
+            raise ValueError(f"CHECK_QC_DATA: diagonalization must be one of {', '.join(solvers)}")
 
 #######################
 def fill_environment_data(data: object, debug: int=0):
@@ -442,10 +448,11 @@ def fill_qc_data(data: object, debug: int=0):
             if data.is_hubbard:               data._add_attr("uterm", float(2.35)) ## Was 2.27 for some reason
             else:                             data._add_attr("uterm", None)
         if not hasattr(data,"print_forces"):  data._add_attr("print_forces", False)
-        if not hasattr(data,"mix_beta"):      data._add_attr("mix_beta", float(0.7)) 
-        if not hasattr(data,"mix_mode"):      data._add_attr("mix_mode", "plain")
-        if not hasattr(data,"mix_ndim"):      data._add_attr("mix_ndim", int(8))
-        if not hasattr(data,"elec_maxstep"):  data._add_attr("elec_maxstep", int(200)) 
+        if not hasattr(data,"mix_beta"):        data._add_attr("mix_beta", float(0.7))
+        if not hasattr(data,"mix_mode"):        data._add_attr("mix_mode", "plain")
+        if not hasattr(data,"mix_ndim"):        data._add_attr("mix_ndim", int(8))
+        if not hasattr(data,"diagonalization"): data._add_attr("diagonalization", "david")
+        if not hasattr(data,"elec_maxstep"):    data._add_attr("elec_maxstep", int(200))
         if not hasattr(data,"opt_maxstep"):   data._add_attr("opt_maxstep", int(100))
         if not hasattr(data,"pressure"):      data._add_attr("pressure", int(0))
         if not hasattr(data,"forc_conv"):     data._add_attr("forc_conv", float(1e-4))

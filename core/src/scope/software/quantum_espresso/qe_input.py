@@ -225,7 +225,7 @@ def gen_qe_input(comp: object, debug: int=0):
         #// Electrons control ///
         #////////////////////////
         print(f" &electrons", file=inp)
-        print(f"    diagonalization='david'", file=inp)
+        print(f"    diagonalization='{getattr(comp.qc_data,'diagonalization','david').lower()}'", file=inp)
         print(f"    electron_maxstep= {comp.qc_data.elec_maxstep}", file=inp)
         print(f"    conv_thr={comp.qc_data.elec_conv}", file=inp)
         print(f"    mixing_beta={comp.qc_data.mix_beta}", file=inp)
