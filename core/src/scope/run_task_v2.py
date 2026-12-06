@@ -22,43 +22,55 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
         inp_paths (list): SCOPE task files, processed in order.
         global_env (str | object): Environment file or loaded Environment.
         handle_errors (bool): Archives failed outputs and allow same-run retries.
-        debug (int): Verbosity; called functions receive debug - 1.
+        debug (int): At 1, prints a numbered trace of setup, file checks,
+            registration, submission and recovery for each Job. Higher levels
+            include details from the parsers and queue checks.
 
     Returns:
         str: Unresolved failures or exhausted recovery strategies.
 
     New Computations might be created, and are processed during the same invocation.
     """
-    # Verifies that files exist
-    if not verify_files(sys_path, global_env, inp_paths, debug=max(debug-1,0)): raise ValueError('RUN_TASK_V2: File verification failed')
-    # Checks for the presence of termination files (e.g. ISOLATED_FINISHED), which skip loading the System file 
-    if not verify_status(sys_path, inp_paths, debug=max(debug-1,0)): return ''
+    if debug > 0: print('##################\n- Starting SCOPE -\n##################\n')
+
+    # 0) Checks the files and branch markers before loading the System.
+    if not verify_files(sys_path, global_env, inp_paths, debug=debug): raise ValueError('RUN_TASK: File verification failed')
+    # verify_status() lists the supplied parent directory when printing its trace.
+    status_debug = debug if os.path.dirname(sys_path) else 0
+    if not verify_status(sys_path, inp_paths, debug=status_debug):
+        if debug > 0: print(f'RUN_TASK, step 0.2: Skipping {sys_path}. No requested branch is active.')
+        return ''
 
     # Loads System
     system = load_binary(sys_path)
+    if debug > 0: print(f'RUN_TASK, step 0.3: Loaded System {system.name} from {sys_path}')
 
     # Loads Environment
-    if isinstance(global_env,str): global_env = load_binary(global_env)
-    if not verify_paths(global_env, system, debug=max(debug-1,0)): raise ValueError('RUN_TASK_V2: Path verification failed')
+    if isinstance(global_env,str):
+        if debug > 0: print(f'RUN_TASK, step 0.4: Loading Environment from {global_env}')
+        global_env = load_binary(global_env)
+    if not verify_paths(global_env, system, debug=debug): raise ValueError('RUN_TASK: Path verification failed')
     report = ''
-
-
     unavailable_branches = set()
 
-    for inp_path in inp_paths:
+    for task_number, inp_path in enumerate(inp_paths,1):
+        if debug > 0:
+            print(f'\n#####################\n- Starting JOB {task_number}/{len(inp_paths)} -\n#####################')
+            print(f'RUN_TASK, step 1.1: Task file: {inp_path}')
         _, options, job_data, qc_data = set_input_data(inp_path, debug=max(debug-1,0))
         
-        # 0) Adds "local" task information to the global Environment 
+        # 1) Reads the task settings and selects the branch and workflows.
         global_env.read_job_specs(inp_path, debug=max(debug-1,0))
         if global_env.scheduler == 'local':
-            if debug > 0: print('RUN_TASK_V2: Local environment; submission disabled')
+            if debug > 0: print('RUN_TASK, step 1.3: Local environment. Submission disabled.')
             options._mod_attr('want_submit',False)
             options._mod_attr('overwrite_inputs',False)
             options._mod_attr('overwrite_logs',False)
 
-        # 1a) Resolves the requested branch
         exists, branch = system.find_branch(job_data.branch)
-        if not exists: branch = system.add_branch(job_data.branch)
+        if not exists:
+            if debug > 0: print(f'RUN_TASK, step 1.4: Creating branch {job_data.branch!r}')
+            branch = system.add_branch(job_data.branch)
         if not os.path.isdir(branch.path):
             if branch.name not in unavailable_branches:
                 message = (
@@ -71,41 +83,62 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
                     "    system.save()\n"
                     "Then relaunch the SCOPE tasks.\n"
                 )
+                if debug > 0: print('RUN_TASK, step 1.4: Branch folder missing.')
                 print(message,end='')
                 report += message
                 unavailable_branches.add(branch.name)
             continue
 
-        # 1b) Resolves the requested workflows
-        for name in interpret_workflow_from_user(system, job_data, debug=max(debug-1,0)):
+        if debug > 0: print(f'RUN_TASK, step 1.5: Workflow selection: {job_data.workflow!r}')
+        for name in interpret_workflow_from_user(system, job_data, debug=debug):
+            if debug > 0: print(f'\nRUN_TASK, step 2.0: Workflow {name!r} in branch {branch.name!r}')
             exists, workflow = branch.find_workflow(name)
             if not exists:
                 workflow = branch.add_workflow(name)
                 system.should_save = True
             if workflow is None: 
-                raise ValueError(f'RUN_TASK_V2: Could not create workflow for source {name!r}')
+                raise ValueError(f'RUN_TASK: Could not create workflow for source {name!r}')
 
-            # 1c) Resolves the requested job
+            # 2) Resolves the Job and checks its requisites before setup.
+            if debug > 0: print(f'RUN_TASK, step 2.1: Job {job_data.job!r}')
             exists, job = workflow.find_job(job_data=job_data)
             if not exists:
+                if debug > 0: print('RUN_TASK, step 2.2: Creating Job from task settings.')
                 job = workflow.add_job(job_data)
                 system.should_save = True
-            else: job.check_job_data(inp_path=inp_path, debug=max(debug-1,0))
-            if not job.check_requisites(debug=max(debug-1,0)): continue
+            else:
+                if debug > 0: print('RUN_TASK, step 2.2: Checking stored Job settings.')
+                job.check_job_data(inp_path=inp_path, debug=debug)
+            if not job.check_requisites(debug=max(debug-1,0)):
+                if debug > 0:
+                    if not job.requisites_fulfilled: print(f'RUN_TASK, step 2.3: Waiting for required Jobs: {job.requisites}')
+                    if not job.constrains_fulfilled: print(f'RUN_TASK, step 2.3: Skipped by Job constraints: {job.constrains}')
+                continue
+            if debug > 0:
+                print('RUN_TASK, step 2.3: Requisites passed.')
+                print(f'RUN_TASK, step 2.4: Setting up computations (job_setup={job.job_setup!r}).')
+                job_number = workflow.jobs.index(job)+1
 
-            # 1d) Resolves the requested computations
-            # Create missing computations without duplicating existing ones.
-            # The loop also processes continuations created (and appended) during this invocation.
-            report += job.set_computations_from_setup(qc_data, debug=max(debug-1,0)) or ''
-            for comp in job.computations:
-                if debug > 0: print(f'RUN_TASK_V2: {system.name}/{branch.name}/{workflow.name}/{job.name}: step {comp.step}, run {comp.run_number}, keyword={comp.keyword!r}')
-                report += process_computation(comp, inp_path, global_env, options, handle_errors=handle_errors, debug=max(debug-1,0))
+            # 3) Processes each Computation, including continuations appended during this invocation.
+            report += job.set_computations_from_setup(qc_data, debug=debug) or ''
+            if debug > 0 and not job.computations: print('    No computations to process for this Job.')
+            for comp_number, comp in enumerate(job.computations,1):
+                if debug > 0:
+                    keyword = f' -> Keyword: {comp.keyword!r}' if comp.keyword else ''
+                    border = '-' * 74
+                    print(f'\n{border}\n {system.name} -> {branch.name} -> {workflow.name} -> {job.name} -> Step: {comp.step} -> Run: {comp.run_number}{keyword}\n{border}')
+                    print(f'RUN_TASK, step 3.0: Job {job_number}/{len(workflow.jobs)}, computation {comp_number}/{len(job.computations)}')
+                message = process_computation(comp, inp_path, global_env, options, handle_errors=handle_errors, debug=debug)
+                if debug > 0 and message: print(f'    {message.rstrip()}')
+                report += message
 
-            # 2) Update Job, Workflow and Branch status from their children.
+            # 6) Updates aggregate status and saves pending changes.
             job.register(debug=max(debug-1,0))
             workflow.register(debug=max(debug-1,0))
         branch.register(debug=max(debug-1,0))
-        if getattr(system,'should_save',False): system.save()
+        if getattr(system,'should_save',False):
+            if debug > 0: print(f'RUN_TASK, step 6: Saving {system.system_file}')
+            system.save()
     return report
 
 ########
@@ -128,12 +161,17 @@ def process_computation(comp: object, inp_path: str, environment: object, option
         str: Messages requiring attention, or '' when there is nothing to report.
     """
     system = comp._job._workflow._branch._system
-    comp.check_qc_data(inp_path=inp_path, debug=max(debug-1,0))
+    qc_refreshed = comp.check_qc_data(inp_path=inp_path, debug=max(debug-1,0))
     comp.check_updates(debug=max(debug-1,0))
     comp.check_files()
+    if debug > 0:
+        print(f'RUN_TASK, step 3.1: Output: {comp.out_path}')
+        print(f'    Files: input={comp.input_exists}, output={comp.output_exists}, submission={comp.subfile_exists}')
+        print(f"    is_update={getattr(comp,'is_update',False)}, has_update={comp.has_update}, QC settings refreshed={qc_refreshed}")
 
     # Deleted outputs invalidate cached results without erasing stored States.
     if not comp.output_exists:
+        if debug > 0: print('RUN_TASK, step 3.2a: No output. Checking submission.')
         if comp.isregistered or getattr(comp,'isfinished',False) or getattr(comp,'isgood',False) or hasattr(comp,'output') or hasattr(comp,'output_lines'):
             comp.isregistered = False
             comp.isfinished   = False
@@ -141,16 +179,24 @@ def process_computation(comp: object, inp_path: str, environment: object, option
             comp.delete_lines()
             comp.delete_output()
             system.should_save = True
-        return handle_pending_computation(comp, environment, options, debug=max(debug-1,0))
+        return handle_pending_computation(comp, environment, options, debug=debug)
     if not comp.input_exists:
-        if comp.has_update: return ''
+        if comp.has_update:
+            if debug > 0: print('    Input missing for a superseded run. Keeping its output.')
+            return ''
         return f'Missing input for current attempt: {comp.out_path} --> Inspect the computation files.\n'
 
+    was_registered = comp.isregistered
     worked = True
-    if not comp.isregistered:
+    if not was_registered:
+        if debug > 0: print('RUN_TASK, step 4: Registering output.')
         worked = comp.register(debug=max(debug-1,0))
         system.should_save = True
-    return handle_continuation(comp, environment, options, registration_worked=worked, handle_errors=handle_errors, debug=max(debug-1,0))
+    if debug > 0 and worked:
+        action = 'RUN_TASK, step 4: Using previously registered' if was_registered else '    Registered'
+        result = 'last complete optimization geometry' if comp.status == 'no_scf_convergence' and comp.type in ['relax','vc-relax','opt','ts'] else 'results'
+        print(f'{action} {result} on State {comp.qc_data.fstate!r} (status={comp.status}).')
+    return handle_continuation(comp, environment, options, registration_worked=worked, handle_errors=handle_errors, debug=debug)
 
 
 def handle_pending_computation(comp: object, environment: object, options: object, debug: int=0) -> str:
@@ -165,7 +211,12 @@ def handle_pending_computation(comp: object, environment: object, options: objec
     Returns:
         str: A report message, which can be '' if no issues are found. 
     """
-    if not options.want_submit or comp.has_update: return ''
+    if comp.has_update:
+        if debug > 0: print('    Output missing for a superseded run. Skipping submission.')
+        return ''
+    if not options.want_submit:
+        if debug > 0: print('    Output pending. Submission is disabled.')
+        return ''
 
     # Later steps wait for preceding steps with the same keyword to finish and register.
     if comp.step > 1:
@@ -180,19 +231,22 @@ def handle_pending_computation(comp: object, environment: object, options: objec
             if not previous.input_exists or not previous.output_exists or not previous.isregistered or not getattr(previous,'isfinished',False) or previous.has_update:
                 waiting_step = previous.step if waiting_step is None else min(waiting_step,previous.step)
         if waiting_step is not None:
-            if debug > 0: print(f'HANDLE_PENDING_COMPUTATION: Waiting for step {waiting_step}, keyword={comp.keyword!r}')
+            if debug > 0: print(f'    Waiting for step {waiting_step} to finish and register.')
             return ''
 
     # In general, check whether the current attempt is queued or running before submission.
     comp.check_submission_status(environment, debug=max(debug-1,0))
-    if comp.isrunning and not options.ignore_submitted: return ''
+    if comp.isrunning and not options.ignore_submitted:
+        if debug > 0: print('    Already queued or running. Waiting for output.')
+        return ''
 
     # The Computation requires an initial State (istate) with geometry.
     if not comp.verify_state(comp.qc_data.istate): 
         return f"Retry pending for {comp.out_path} --> Initial state '{comp.qc_data.istate}' is missing or lacks geometry.\n"
 
     # Submit the current attempt, which creates input files and queues the job.
-    comp.run(environment, options, debug=max(debug-1,0))
+    if debug > 0: print(f'    Requesting submission from State {comp.qc_data.istate!r}.')
+    comp.run(environment, options, debug=debug)
     # Marks the System for saving, even when submission fails, so that the new run number is recorded.
     comp._job._workflow._branch._system.should_save = True
     return ''
@@ -224,17 +278,18 @@ def handle_continuation(comp: object, environment: object, options: object, regi
 
     # 1) SCF recovery
     if comp.status == 'no_scf_convergence':
-        new_comp, message = recover_scf(comp, debug=max(debug-1,0))
+        new_comp, message = recover_scf(comp, debug=debug)
         report += message
         continuation_stopped = new_comp is None
     # 2) Optimization recovery
-    report += recover_optimization(comp, debug=max(debug-1,0))
+    report += recover_optimization(comp, debug=debug)
     # 3) Repetitive optimization and minimum searches
-    report += continue_rep_opt(comp, registration_worked, debug=max(debug-1,0))
+    report += continue_rep_opt(comp, registration_worked, debug=debug)
     if registration_worked and comp._job.job_setup == 'find_minimum':
-        report += comp._job.continue_minimum_search(comp, debug=max(debug-1,0))
+        if debug > 0: print('RUN_TASK, step 5.2: Checking minimum-search progress.')
+        report += comp._job.continue_minimum_search(comp, debug=debug)
     # 4) Failed-output handling
-    report += handle_failed_output(comp, environment, options, handle_errors=handle_errors, continuation_stopped=continuation_stopped, registration_worked=registration_worked, debug=max(debug-1,0))
+    report += handle_failed_output(comp, environment, options, handle_errors=handle_errors, continuation_stopped=continuation_stopped, registration_worked=registration_worked, debug=debug)
     return report
 
 
@@ -248,7 +303,7 @@ def recover_scf(comp: object, debug: int=0) -> tuple[object | None,str]:
         tuple[Computation | None, str]: Continuation Computation and report message
         Continuation is None when no further automatic SCF retry is available.
     """
-    new_comp, message = set_continuation_computation(comp, 'scf', debug=max(debug-1,0))
+    new_comp, message = set_continuation_computation(comp, 'scf', debug=debug)
     return new_comp, message
 
 def handle_failed_output(comp: object, environment: object, options: object, handle_errors: bool=False, continuation_stopped: bool=False, registration_worked: bool=False, debug: int=0) -> str:
@@ -275,11 +330,13 @@ def handle_failed_output(comp: object, environment: object, options: object, han
         str: A failure or pending-retry message, or '' if handled/preserved.
     """
 
-    # Early exit when registration worked or a later run exists.
+    # Successful registration needs no failed-output handling.
+    if debug > 0: print(f'RUN_TASK, step 5.3: Registration worked={registration_worked}')
     if registration_worked: return ''
 
     # Early exit when a later run exists or recovery has stopped.
     if comp.has_update:
+        if debug > 0: print('    Keeping the superseded output.')
         comp.delete_lines()
         comp.delete_output()
         return ''
@@ -291,14 +348,17 @@ def handle_failed_output(comp: object, environment: object, options: object, han
     # Preserves queued or running aborted attempts unless options.ignore_submitted=True.
     if comp.status == 'aborted' and options.want_submit:
         comp.check_submission_status(environment, debug=max(debug-1,0))
-        if comp.isrunning and not options.ignore_submitted: return ''
+        if comp.isrunning and not options.ignore_submitted:
+            if debug > 0: print('    Already queued or running. Keeping the current output.')
+            return ''
 
     # Removes empty output or archives nonempty output to comp.out_path + '_part'.
     comp.read_lines()
     empty_output = len(comp.output_lines) == 0
     if empty_output:
         if os.path.isfile(comp.out_path): os.remove(comp.out_path)
-    else: comp.store(debug=max(debug-1,0))
+        if debug > 0: print('    Removed the empty output.')
+    else: comp.store(debug=debug)
     # Deletes the stored lines and parser object, so that the next invocation will read the output file again.
     comp.delete_lines()
     comp.delete_output()
@@ -311,7 +371,8 @@ def handle_failed_output(comp: object, environment: object, options: object, han
         comp.isfinished   = False
         comp.isgood       = False
         if options.want_submit and comp.verify_state(comp.qc_data.istate):
-            comp.run(environment, options, debug=max(debug-1,0))
+            if debug > 0: print(f'    Requesting the same run again from State {comp.qc_data.istate!r}.')
+            comp.run(environment, options, debug=debug)
             return ''
         if options.want_submit: 
             return f"Retry pending for {comp.out_path} --> Initial state '{comp.qc_data.istate}' is missing or lacks geometry.\n"
@@ -342,10 +403,10 @@ def recover_optimization(comp: object, debug: int=0) -> str:
 
     # Handles optimization-type jobs, including TS searches
     if comp.type in ['opt','relax','vc-relax']:
-        _, message = set_continuation_computation(comp, 'opt', debug=max(debug-1,0))
+        _, message = set_continuation_computation(comp, 'opt', debug=debug)
         return message
     elif comp.type == 'ts':
-        _, message = set_continuation_computation(comp, 'ts', debug=max(debug-1,0))
+        _, message = set_continuation_computation(comp, 'ts', debug=debug)
         return message
     return ''
 
@@ -380,14 +441,16 @@ def continue_rep_opt(comp: object, registration_worked: bool, debug: int=0) -> s
         if comp.step > len(job.energies): job.energies = np.pad(job.energies,(0,comp.step-len(job.energies)))
         job.energies[comp.step-1] = energy
     if not registration_worked or not comp.isfinished or comp.status not in ['worked','exhausted','stucked'] or comp.has_update: return ''
-    if job.check_convergence(comp=comp, debug=max(debug-1,0)):
-        if debug > 0: print(f'CONTINUE_REP_OPT: Converged at step {comp.step}, keyword={comp.keyword!r}')
+    if debug > 0: print('RUN_TASK, step 5.2: Checking repetitive optimization convergence.')
+    if job.check_convergence(comp=comp, debug=debug):
+        if debug > 0: print(f'    Repetitive optimization converged at step {comp.step}.')
         return ''
     exists, _ = job.find_computation(keyword=comp.keyword, step=comp.step+1, run_number=1)
     if comp.step < job.job_data.max_steps:
         if not exists:
-            _, message = set_continuation_computation(comp, 'rep_opt', debug=max(debug-1,0))
+            _, message = set_continuation_computation(comp, 'rep_opt', debug=debug)
             return message
+        if debug > 0: print(f'    Continuing with existing optimization step {comp.step+1}.')
         return ''
     return f'Repetitive optimization exhausted {job.job_data.max_steps} steps without convergence: {comp.out_path} --> Check energy, forces and optimization status.\n'
 
@@ -425,6 +488,7 @@ def set_continuation_computation(comp: object, typ: str, debug: int=0) -> tuple[
             rep_opt step limit permits no further attempt.
     """
     if typ not in ['scf','opt','ts','rep_opt']: raise ValueError(f'SET_CONTINUATION_COMPUTATION: Unknown type {typ!r}')
+    if debug > 0 and typ != 'rep_opt': print(f'RUN_TASK, step 5.1: Checking {typ!r} recovery.')
     job    = comp._job
     system = job._workflow._branch._system
 
@@ -461,11 +525,12 @@ def set_continuation_computation(comp: object, typ: str, debug: int=0) -> tuple[
         if typ != 'rep_opt' and not comp.has_update:
             comp.has_update = True
             system.should_save = True
+        if debug > 0: print(f'    Using existing {typ} continuation: step {step}, run {run}.')
         return new_comp, ''
 
     # 3) Obtains QC settings and a report from the requested strategy.
     recovery = getattr(job.job_data,'recovery','standard')
-    qc_data, message = get_recovery_settings(comp, recovery=recovery, debug=max(debug-1,0))
+    qc_data, message = get_recovery_settings(comp, recovery=recovery, debug=debug)
     if qc_data is None:
         if comp.has_update:
             comp.has_update = False
@@ -481,5 +546,7 @@ def set_continuation_computation(comp: object, typ: str, debug: int=0) -> tuple[
     job.isregistered = False
     job._workflow.isregistered = False
     system.should_save = True
-    if debug > 0: print(f'SET_CONTINUATION_COMPUTATION: {new_comp.name}, step {new_comp.step}, run {new_comp.run_number}')
+    if debug > 0:
+        if typ == 'rep_opt': print(f'    Created optimization step {step}, run {run} from State {qc_data.istate!r}.')
+        else: print(f'    Created {typ} continuation: step {step}, run {run} from State {qc_data.istate!r} (strategy={recovery!r}).')
     return new_comp, message

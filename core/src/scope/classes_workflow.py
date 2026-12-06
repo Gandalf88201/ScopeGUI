@@ -1552,6 +1552,9 @@ class Computation(object):
             if self._job.job_setup == 'findiff': self._job._findiff_signature = None
             self.delete_lines()   ## Output lines are deleted to save disk
             self.delete_output()  ## Output Object too, since it also stores output lines
+        elif self.status == 'no_scf_convergence':
+            missing = "No complete optimization geometry" if self.type in opt_keywords else "No complete results"
+            print(f"COMP.REGISTER: {self.out_path} --> SCF did not converge. {missing} to register.")
         else: 
             print(f"COMP.REGISTER: Registration didn't work for: {self.out_path}")
 
