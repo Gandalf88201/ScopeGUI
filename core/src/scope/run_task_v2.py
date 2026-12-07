@@ -493,6 +493,7 @@ def set_continuation_computation(comp: object, typ: str, debug: int=0) -> tuple[
     system = job._workflow._branch._system
 
     # 1) Selects the right function depending on software and typ variables; it selects the requested strategy.
+    ## G16 recovery functions
     if comp.software == 'g16':
         if typ == 'scf':
             from scope.software.gaussian.g16_recovery import recover_g16_scf as get_recovery_settings
@@ -502,6 +503,7 @@ def set_continuation_computation(comp: object, typ: str, debug: int=0) -> tuple[
             from scope.software.gaussian.g16_recovery import recover_g16_ts as get_recovery_settings
         else:
             raise ValueError(f'SET_CONTINUATION_COMPUTATION: No {typ!r} recovery function for software={comp.software!r}, computation type={comp.type!r}')
+    ## QE recovery functions
     elif comp.software == 'qe':
         if typ == 'scf':
             from scope.software.quantum_espresso.qe_recovery import recover_qe_scf as get_recovery_settings

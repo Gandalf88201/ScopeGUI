@@ -137,6 +137,7 @@ def gen_qe_input(comp: object, debug: int=0):
     with open(comp.inp_path, 'w+') as inp:
         print(" &control", file=inp)
         print(f"    calculation='{comp.qc_data.comp_type}'", file=inp)
+        print(f"    verbosity='{getattr(comp.qc_data,'verbosity','low').lower()}'", file=inp)
         print( "    restart_mode='from_scratch'", file=inp)
         print(f"    pseudo_dir ='{PP_path}'", file=inp)
         print( "    disk_io='low'", file=inp)

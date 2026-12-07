@@ -40,9 +40,10 @@ attempt number selects the settings and when the strategy stops::
             qc_data._mod_attr('mix_ndim',12)
         else:
             return None, f'{comp.out_path} --> Two recovery attempts exhausted.\\n'
-        return qc_data, ''
+        message = ''
 
-The input then selects recovery='two_attempts'. The example retains istate.
+The input then selects recovery='two_attempts'. The SCF dispatcher selects
+the starting geometry and requests high verbosity.
 The runner calls a strategy when it needs a new continuation. It reuses an
 existing continuation with its recorded QC settings.
 """
@@ -52,7 +53,9 @@ from itertools import product
 from random import choice
 from scope.classes_workflow import get_attempt_number
 
-
+#######################################
+## General Recoveries by Type of Job ##
+#######################################
 def recover_qe_scf(comp: object, recovery: str='standard', debug: int=0) -> tuple[object | None,str]:
     """Chooses QC settings and a starting geometry for a QE SCF recovery.
 
@@ -60,6 +63,7 @@ def recover_qe_scf(comp: object, recovery: str='standard', debug: int=0) -> tupl
     tries up to six recoveries and can extend a slowly converging SCF to 500
     iterations. 'random_mixing' varies beta. 'random_all' varies the solver,
     mixing mode, beta and history. Each random strategy allows five attempts.
+    Every SCF recovery requests high verbosity for diagnosing convergence.
 
     Parameters:
         comp (object): Preceding Computation in the same Job, keyword and step.
@@ -71,14 +75,17 @@ def recover_qe_scf(comp: object, recovery: str='standard', debug: int=0) -> tupl
             The settings select the final State as the starting geometry when it
             has coordinates. An exhausted strategy returns None and its reason.
     """
-    origin = f'qe_scf_recovery_{recovery}'
+    ## Marks the origin for the selected recovery strategy.
+    ## Counts its attempts
+    ## And Collects all previous runs in this keyword and step (up to the current run). 
+    origin         = f'qe_scf_recovery_{recovery}'
     attempt_number = get_attempt_number(comp, origin, debug=max(debug-1,0))
+    runs           = [run for run in comp._job.computations if run.keyword == comp.keyword and run.step == comp.step and run.run_number <= comp.run_number]
+
+    ## Recovery types
     if recovery == 'standard':
         return _recover_scf_standard(comp,attempt_number,debug=debug)
-
-    # Compare settings only through the run under review, within its keyword and step.
-    runs = [run for run in comp._job.computations if run.keyword == comp.keyword and run.step == comp.step and run.run_number <= comp.run_number]
-    if recovery == 'solver_and_mixing':
+    elif recovery == 'solver_and_mixing':
         qc_data, message = _recover_scf_solver_and_mixing(comp,attempt_number,runs,debug=debug)
     elif recovery == 'random_mixing':
         qc_data, message = _recover_scf_random_mixing(comp,attempt_number,runs)
@@ -87,13 +94,62 @@ def recover_qe_scf(comp: object, recovery: str='standard', debug: int=0) -> tupl
     else:
         raise ValueError(f"RECOVER_QE_SCF: Unknown recovery strategy {recovery!r}. Available: 'standard', 'solver_and_mixing', 'random_mixing', 'random_all'")
 
+    ## Requests high verbosity and uses fstate as istate when that State has coordinates.
     if qc_data is None: return None, message
+    qc_data._mod_attr('verbosity','high')
     if hasattr(qc_data,'fstate') and comp.verify_state(qc_data.fstate,target='opt'):
         qc_data._mod_attr('istate',qc_data.fstate)
     if debug > 0: print(f"RECOVER_QE_SCF: {recovery} attempt {attempt_number}, diagonalization={getattr(qc_data,'diagonalization','david')}, beta={qc_data.mix_beta:g}, mode={qc_data.mix_mode}, ndim={qc_data.mix_ndim}, maxstep={qc_data.elec_maxstep}")
     return qc_data, message
 
+#######
+def recover_qe_opt(comp: object, recovery: str='standard', debug: int=0) -> tuple[object | None,str]:
+    """Chooses QE settings and a starting geometry for continuing a relax or vc-relax calculation.
 
+    Continues from the final State when it has usable geometry, otherwise from
+    the initial State. Recovery runs have no fixed limit and warn from the
+    tenth attempt.
+
+    'solver_and_mixing', 'random_mixing' and 'random_all' use this same
+    optimization policy. Each selects its own settings for SCF recovery.
+
+    Parameters:
+        comp (object): Preceding relax or vc-relax Computation.
+        recovery (str): Strategy selected in job_data.recovery.
+        debug (int): Verbosity level.
+
+    Returns:
+        tuple[Input_data | None,str]: Independent QC settings and report message.
+            Changes no current settings and creates no Computation.
+    """
+    ## Marks the origin for the selected recovery strategy.
+    ## Counts its attempts
+    ## And Collects all previous runs in this keyword and step (up to the current run). 
+    origin         = f'qe_opt_recovery_{recovery}'
+    attempt_number = get_attempt_number(comp, origin, debug=max(debug-1,0))
+
+    ## Repetition policy: every optimization recovery follows the same recipe until max_attempts.
+    max_attempts = 10
+
+    # 0) Copies the settings for another optimization.
+    qc_data = deepcopy(comp.qc_data)
+
+    # 1) Continues from the last geometry, when available.
+    if hasattr(qc_data,'fstate') and comp.verify_state(qc_data.fstate,target='opt'):
+        qc_data._mod_attr('istate',qc_data.fstate)
+
+    # 2) Warns for recovery runs; rep_opt advances to a new step and run 1.
+    next_run = comp.run_number+1
+    is_rep_opt = comp._job.job_setup == 'rep_opt'
+    message = ''
+    if not is_rep_opt and attempt_number >= max_attempts:
+        message = f'Optimization remains unconverged: {comp.out_path} --> Recovery continues with run {next_run} (optimization recovery attempt {attempt_number}); review the optimization settings.\n'
+    return qc_data, message
+
+
+#############################
+## SCF Recovery Strategies ##
+#############################
 def _recover_scf_standard(comp: object, attempt_number: int, debug: int=0) -> tuple[object | None,str]:
     """Adjusts mixing and the iteration limit according to the final SCF cycle and previous local-TF attempts."""
     origin = 'qe_scf_recovery_standard'
@@ -107,8 +163,7 @@ def _recover_scf_standard(comp: object, attempt_number: int, debug: int=0) -> tu
     #   raises mix_ndim to at least 12. Keeps elec_maxstep unchanged.
     # - Alternative mixing: sets mix_mode='local-TF', caps mix_beta at
     #   0.10 and raises mix_ndim to at least 12. Keeps elec_maxstep unchanged.
-    # Uses fstate as istate when that State has coordinates; otherwise
-    # keeps istate. All other QC settings remain unchanged.
+    # Requests high verbosity and uses fstate as istate when that State has coordinates.
 
     # 0) Defines the attempt limits for this strategy.
     switch_to_tf_on_attempt = 10
@@ -185,6 +240,7 @@ def _recover_scf_standard(comp: object, attempt_number: int, debug: int=0) -> tu
     qc_data._mod_attr('mix_mode',new_mix_mode)
     qc_data._mod_attr('mix_ndim',new_mix_ndim)
     qc_data._mod_attr('elec_maxstep',new_maxstep)
+    qc_data._mod_attr('verbosity','high')
 
     # 6) Continues from the last geometry, when available.
     if hasattr(qc_data,'fstate') and comp.verify_state(qc_data.fstate,target='opt'):
@@ -192,7 +248,7 @@ def _recover_scf_standard(comp: object, attempt_number: int, debug: int=0) -> tu
     if debug > 0: print(f'RECOVER_QE_SCF: {behavior}; beta={new_mix_beta:g}, mode={new_mix_mode}, ndim={new_mix_ndim}, maxstep={new_maxstep}')
     return qc_data, ''
 
-
+######
 def _recover_scf_solver_and_mixing(comp: object, recovery_number: int, runs: list, debug: int=0) -> tuple[object | None,str]:
     """Selects the next solver and mixing trial within a budget of six recoveries.
 
@@ -200,6 +256,56 @@ def _recover_scf_solver_and_mixing(comp: object, recovery_number: int, runs: lis
     iterations were allowed. That trial must still meet the SCF threshold.
     It uses one recovery and leaves the next numbered mixing attempt available.
     """
+
+    def _solver_and_mixing_attempt(comp: object, attempt_number: int, runs: list) -> object | None:
+        """Builds the QC settings for one numbered mixing trial. Iteration-only retries are counted separately."""
+        qc_data = deepcopy(comp.qc_data)
+        if attempt_number == 1:
+            # Keeps the solver, mixing mode and history. Tries 0.50 or the next available larger beta.
+            previous_betas = [run.qc_data.mix_beta for run in runs]
+            available = _available_mixing_betas(previous_betas, beta_range=(0.50,0.80))
+            if not available: return None
+            qc_data._mod_attr('mix_beta',available[0])
+
+        elif attempt_number == 2:
+            # Davidson with local-TF screening and a short history.
+            qc_data._mod_attr('diagonalization','david')
+            qc_data._mod_attr('mix_mode','local-TF')
+            qc_data._mod_attr('mix_beta',0.05)
+            qc_data._mod_attr('mix_ndim',4)
+
+        elif attempt_number == 3:
+            # Stronger plain mixing with a longer history.
+            qc_data._mod_attr('diagonalization','david')
+            qc_data._mod_attr('mix_mode','plain')
+            qc_data._mod_attr('mix_beta',0.20)
+            qc_data._mod_attr('mix_ndim',12)
+
+        elif attempt_number == 4:
+            # Strong damping with local-TF screening.
+            qc_data._mod_attr('diagonalization','david')
+            qc_data._mod_attr('mix_mode','local-TF')
+            qc_data._mod_attr('mix_beta',0.02)
+            qc_data._mod_attr('mix_ndim',4)
+
+        elif attempt_number == 5:
+            # Plain mixing with a short history.
+            qc_data._mod_attr('diagonalization','david')
+            qc_data._mod_attr('mix_mode','plain')
+            qc_data._mod_attr('mix_beta',0.05)
+            qc_data._mod_attr('mix_ndim',4)
+
+        elif attempt_number == 6:
+            # Uses conjugate gradients as the final fallback.
+            qc_data._mod_attr('diagonalization','cg')
+            qc_data._mod_attr('mix_mode','local-TF')
+            qc_data._mod_attr('mix_beta',0.02)
+            qc_data._mod_attr('mix_ndim',4)
+
+        else:
+            return None
+        return qc_data
+
     exhausted = f"QE SCF recovery strategy 'solver_and_mixing' exhausted: {comp.out_path} --> No further automatic SCF recovery.\n"
     if recovery_number > 6: return None, exhausted
 
@@ -229,57 +335,7 @@ def _recover_scf_solver_and_mixing(comp: object, recovery_number: int, runs: lis
         return qc_data, ''
     return None, exhausted
 
-
-def _solver_and_mixing_attempt(comp: object, attempt_number: int, runs: list) -> object | None:
-    """Builds the QC settings for one numbered mixing trial. Iteration-only retries are counted separately."""
-    qc_data = deepcopy(comp.qc_data)
-    if attempt_number == 1:
-        # Keeps the solver, mixing mode and history. Tries 0.50 or the next available larger beta.
-        previous_betas = [run.qc_data.mix_beta for run in runs]
-        available = _available_mixing_betas(previous_betas, beta_range=(0.50,0.80))
-        if not available: return None
-        qc_data._mod_attr('mix_beta',available[0])
-
-    elif attempt_number == 2:
-        # Davidson with local-TF screening and a short history.
-        qc_data._mod_attr('diagonalization','david')
-        qc_data._mod_attr('mix_mode','local-TF')
-        qc_data._mod_attr('mix_beta',0.05)
-        qc_data._mod_attr('mix_ndim',4)
-
-    elif attempt_number == 3:
-        # Stronger plain mixing with a longer history.
-        qc_data._mod_attr('diagonalization','david')
-        qc_data._mod_attr('mix_mode','plain')
-        qc_data._mod_attr('mix_beta',0.20)
-        qc_data._mod_attr('mix_ndim',12)
-
-    elif attempt_number == 4:
-        # Strong damping with local-TF screening.
-        qc_data._mod_attr('diagonalization','david')
-        qc_data._mod_attr('mix_mode','local-TF')
-        qc_data._mod_attr('mix_beta',0.02)
-        qc_data._mod_attr('mix_ndim',4)
-
-    elif attempt_number == 5:
-        # Plain mixing with a short history.
-        qc_data._mod_attr('diagonalization','david')
-        qc_data._mod_attr('mix_mode','plain')
-        qc_data._mod_attr('mix_beta',0.05)
-        qc_data._mod_attr('mix_ndim',4)
-
-    elif attempt_number == 6:
-        # Uses conjugate gradients as the final fallback.
-        qc_data._mod_attr('diagonalization','cg')
-        qc_data._mod_attr('mix_mode','local-TF')
-        qc_data._mod_attr('mix_beta',0.02)
-        qc_data._mod_attr('mix_ndim',4)
-
-    else:
-        return None
-    return qc_data
-
-
+######
 def _recover_scf_random_mixing(comp: object, attempt_number: int, runs: list) -> tuple[object | None,str]:
     """Draws a new mixing beta for the original SCF settings, with up to five attempts."""
     if attempt_number == 1:
@@ -301,7 +357,6 @@ def _recover_scf_random_mixing(comp: object, attempt_number: int, runs: list) ->
     elif attempt_number == 5:
         beta_range   = (0.20,0.80)
         elec_maxstep = 300
-
     else:
         return None, f"{comp.out_path} --> Five 'random_mixing' QE SCF recovery attempts exhausted.\n"
 
@@ -317,7 +372,7 @@ def _recover_scf_random_mixing(comp: object, attempt_number: int, runs: list) ->
     qc_data._mod_attr('elec_maxstep',elec_maxstep)
     return qc_data, ''
 
-
+######
 def _recover_scf_random_all(comp: object, attempt_number: int, runs: list) -> tuple[object | None,str]:
     """Draws an untried solver, mixing mode, beta and history for the original SCF settings."""
     if attempt_number == 1:
@@ -374,6 +429,9 @@ def _recover_scf_random_all(comp: object, attempt_number: int, runs: list) -> tu
     return qc_data, ''
 
 
+#############
+## Helpers ##
+#############
 def _original_scf_settings(comp: object) -> object | None:
     """Copies run 1's QC settings with the current run's initial and final State names."""
     found, original = comp._job.find_computation(keyword=comp.keyword,step=comp.step,run_number=1)
@@ -383,7 +441,6 @@ def _original_scf_settings(comp: object) -> object | None:
         if hasattr(comp.qc_data,setting): qc_data._mod_attr(setting,getattr(comp.qc_data,setting))
     return qc_data
 
-
 def _mixing_settings(qc_data: object) -> tuple:
     """Returns the solver, mixing mode, beta and history for comparing QE inputs."""
     solver = getattr(qc_data,'diagonalization','david').lower()
@@ -391,7 +448,6 @@ def _mixing_settings(qc_data: object) -> tuple:
     if solver == 'davidson': solver = 'david'
     if mode == 'local-tf': mode = 'local-TF'
     return solver, mode, qc_data.mix_beta, qc_data.mix_ndim
-
 
 def _available_mixing_betas(tried_betas: list | tuple=(), beta_range: tuple=(0.20,0.80)) -> list:
     """Returns beta values in the inclusive range, spaced by 0.02 and at least 0.05 from every tried value."""
@@ -403,55 +459,3 @@ def _available_mixing_betas(tried_betas: list | tuple=(), beta_range: tuple=(0.2
         if all(abs(value - old) >= 5 for old in tried):
             available.append(value / 100)
     return available
-
-
-def recover_qe_opt(comp: object, recovery: str='standard', debug: int=0) -> tuple[object | None,str]:
-    """Chooses QE optimization settings for relax and vc-relax continuations.
-
-    'standard' retains the QC settings and continues from the final State when
-    it has usable geometry, otherwise from the initial State. Recovery runs
-    have no fixed limit and warn from the tenth optimization recovery attempt.
-    For rep_opt Jobs, the Job's convergence and max_steps determine whether a new step is
-    needed. Run 1 of a new rep_opt step initially copies these settings. Both
-    runners refresh it from the task before submission, resetting the solver,
-    mixing settings and iteration limit to the values requested for the Job.
-
-    'solver_and_mixing', 'random_mixing' and 'random_all' use this same
-    optimization policy. Each selects its own settings for SCF recovery.
-
-    Parameters:
-        comp (object): Preceding relax or vc-relax Computation.
-        recovery (str): Strategy selected in job_data.recovery.
-        debug (int): Verbosity level.
-
-    Returns:
-        tuple[Input_data | None,str]: Independent QC settings and report message.
-            Changes no current settings and creates no Computation.
-    """
-    attempt_number = get_attempt_number(comp, f'qe_opt_recovery_{recovery}', debug=max(debug-1,0))
-
-    if recovery in ['standard','solver_and_mixing','random_mixing','random_all']:
-        # Retains the geometry/cell optimizer, convergence thresholds, cutoffs
-        # and SCF settings. Only istate may change: uses fstate as the starting
-        # geometry when that State has coordinates; otherwise keeps istate.
-
-        # Repeated policy: every optimization recovery follows the same recipe until max_attempts.
-        max_attempts = 10
-
-        # 0) Copies the settings for another optimization.
-        qc_data = deepcopy(comp.qc_data)
-
-        # 1) Continues from the last geometry, when available.
-        if hasattr(qc_data,'fstate') and comp.verify_state(qc_data.fstate,target='opt'):
-            qc_data._mod_attr('istate',qc_data.fstate)
-
-        # 2) Warns for recovery runs; rep_opt advances to a new step and run 1.
-        next_run = comp.run_number+1
-        is_rep_opt = comp._job.job_setup == 'rep_opt'
-        message = ''
-        if not is_rep_opt and attempt_number >= max_attempts:
-            message = f'Optimization remains unconverged: {comp.out_path} --> Recovery continues with run {next_run} (optimization recovery attempt {attempt_number}); review the optimization settings.\n'
-        return qc_data, message
-
-    else:
-        raise ValueError(f"RECOVER_QE_OPT: Unknown recovery strategy {recovery!r}. Available: 'standard', 'solver_and_mixing', 'random_mixing', 'random_all'")

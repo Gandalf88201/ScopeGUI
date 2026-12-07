@@ -961,11 +961,13 @@ class Job(object):
             new_comp.set_paths()
             update_fstate = True
             if qe_settings is not None:
+                new_comp.origin = 'qe_scf_recovery_legacy'
                 behavior, old_settings, new_settings = qe_settings
                 new_comp.qc_data._mod_attr("mix_beta",new_settings[0])
                 new_comp.qc_data._mod_attr("mix_mode",new_settings[1])
                 new_comp.qc_data._mod_attr("mix_ndim",new_settings[2])
                 new_comp.qc_data._mod_attr("elec_maxstep",new_settings[3])
+                new_comp.qc_data._mod_attr("verbosity","high")
                 if debug > 0:
                     print(f"JOB.SET_CONTINUATION_COMP: QE SCF behavior: {behavior}")
                     print(f"JOB.SET_CONTINUATION_COMP: mixing_beta: {old_settings[0]} -> {new_settings[0]}")
@@ -1286,8 +1288,9 @@ class Computation(object):
         Uses new_qc_data and fills missing fields from old_qc_data. Keeps the
         assigned State names and any settings required by job_setup. When
         self.is_update is True, it also keeps the settings chosen for the retry.
+        For QE, only SCF recovery keeps the retry's verbosity.
         Run 1 of a new rep_opt step takes the incoming SCF settings, including
-        the eigensolver, mixing parameters and iteration limit.
+        the eigensolver, mixing parameters, iteration limit and verbosity.
         """
         ## Updates qc_data
         self.qc_data          = new_qc_data
@@ -1310,6 +1313,8 @@ class Computation(object):
         keep_settings = set()
         if self.is_update and self.software == 'qe':
             keep_settings = {'mix_beta','mix_mode','mix_ndim','elec_maxstep','diagonalization'}
+            if (getattr(self,'origin',None) or '').startswith('qe_scf_recovery_'):
+                keep_settings.add('verbosity')
         elif self.software == 'g16':
             if self.is_update: keep_settings.add('fctype')
             if self.type == 'opt' and self._job.job_setup == 'find_minimum':

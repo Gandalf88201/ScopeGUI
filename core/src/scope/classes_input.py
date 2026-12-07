@@ -284,6 +284,8 @@ def check_qc_data(data: object, debug: int=0) -> None:
         - software: 'g16' (alias 'gaussian') or 'qe' (aliases 'quantum_espresso' and 'espresso').
         - comp_type (G16): 'scf', 'opt', 'freq', 'ts', 'td' or 'tda'.
         - comp_type (QE): 'scf', 'opt', 'relax', 'vc-relax' or 'freq'.
+        - verbosity (QE): 'low' (default) or 'high'. QE also accepts 'default' and 'minimal'
+          for low output and 'medium' and 'debug' for high output. SCF recovery inputs use high output.
         - cubeside (QE): finite positive number in Bohr. Required when generating an isolated molecule's input.
         - diagonalization (QE): 'david' ('davidson'), 'cg', 'ppcg', 'paro', 'rmm-davidson' ('rmm' or 'rmm-diis'), or 'rmm-paro'.
         - opt_step_length (G16): positive integer for MaxStep, in units of 0.01 Bohr for Cartesian optimizations.
@@ -300,17 +302,27 @@ def check_qc_data(data: object, debug: int=0) -> None:
     if comp_type not in available_types:
         raise ValueError(f"CHECK_QC_DATA: computation type {comp_type!r} is not implemented for {software}")
 
+    # G16-specific checks
     if software == 'g16':
         for setting in ['opt_step_length','opt_maxstep']:
             if not hasattr(data,setting): continue
             value = getattr(data,setting)
             if isinstance(value,bool) or not isinstance(value,(int,np.integer)) or value <= 0:
                 raise ValueError(f"CHECK_QC_DATA: {setting} must be a positive integer")
+
+    # QE-specific checks
     elif software == 'qe':
+        ## Verbosity
+        verbosity_levels = ('low','high','default','minimal','medium','debug')
+        verbosity        = getattr(data,'verbosity','low')
+        if not isinstance(verbosity,str) or verbosity.lower() not in verbosity_levels:
+            raise ValueError(f"CHECK_QC_DATA: verbosity must be one of {', '.join(verbosity_levels)}, got {verbosity!r}")
+        ## Cubeside 
         if hasattr(data,'cubeside'):
             side = data.cubeside
             if isinstance(side,bool) or not isinstance(side,(int,float,np.integer,np.floating)) or not 0 < side <= sys.float_info.max:
                 raise ValueError("CHECK_QC_DATA: cubeside must be a finite positive number in Bohr")
+        ## Diagonalization Solvers
         solvers = ('david','davidson','cg','ppcg','paro','rmm','rmm-diis','rmm-davidson','rmm-paro')
         solver = getattr(data,'diagonalization','david')
         if not isinstance(solver,str) or solver.lower() not in solvers:
@@ -439,6 +451,7 @@ def fill_qc_data(data: object, debug: int=0):
 
         # Adds defaults
         if not hasattr(data,"version"):       data._add_attr("version", float(7.0))
+        if not hasattr(data,"verbosity"):     data._add_attr("verbosity", "low")
         if not hasattr(data,"pp_library"):    data._add_attr("pp_library", "vanderbilt")
         if not hasattr(data,"functional"):    data._add_attr("functional", "pbe")
         if not hasattr(data,"is_hubbard"):    data._add_attr("is_hubbard", False)
