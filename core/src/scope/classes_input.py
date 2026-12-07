@@ -222,7 +222,7 @@ def check_job_data(data: object, debug: int=0) -> None:
         - job: nonempty string.
         - istate: nonempty string.
         - fstate: nonempty string.
-        - recovery: nonempty string; strategy availability is checked by the software's recovery function.
+        - recovery: nonempty strategy name. QE in run_task_v2() accepts 'standard', 'solver_and_mixing', 'random_mixing' and 'random_all'.
         - save_wf: False, None, True, 'job' or 'workflow'; string aliases 'none', 'false' and 'true' are also accepted, ignoring case and surrounding spaces.
         - job_setup: 'regular', 'rep_opt', 'findiff' or 'find_minimum'.
         - max_steps: positive integer for 'rep_opt' or 'find_minimum'.
