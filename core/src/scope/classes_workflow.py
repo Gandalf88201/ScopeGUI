@@ -1290,7 +1290,8 @@ class Computation(object):
         Uses new_qc_data and fills missing fields from old_qc_data. Keeps the
         assigned State names and any settings required by job_setup. When
         self.is_update is True, it also keeps the settings chosen for the retry.
-        For QE, only SCF recovery keeps the retry's verbosity.
+        For QE, SCF recoveries keep their verbosity and adaptive mixing also
+        keeps its electronic convergence threshold and BFGS tightening factor.
         Run 1 of a new rep_opt step takes the incoming SCF settings, including
         the eigensolver, mixing parameters, iteration limit and verbosity.
         """
@@ -1315,8 +1316,11 @@ class Computation(object):
         keep_settings = set()
         if self.is_update and self.software == 'qe':
             keep_settings = {'mix_beta','mix_mode','mix_ndim','elec_maxstep','diagonalization'}
-            if (getattr(self,'origin',None) or '').startswith('qe_scf_recovery_'):
+            origin = getattr(self,'origin',None) or ''
+            if origin.startswith('qe_scf_recovery_'):
                 keep_settings.add('verbosity')
+            if origin == 'qe_scf_recovery_adaptive_mixing':
+                keep_settings.update(['elec_conv','upscale'])
         elif self.software == 'g16':
             if self.is_update: keep_settings.add('fctype')
             if self.type == 'opt' and self._job.job_setup == 'find_minimum':

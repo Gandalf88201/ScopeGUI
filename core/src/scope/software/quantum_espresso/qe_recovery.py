@@ -15,14 +15,17 @@ attempt history. Switching back resumes that strategy's previous count.
 SCF strategies have separate functions. Each fixed or random strategy shows
 its QC settings in an explicit if/elif attempt_number == N block for every
 attempt, followed by an else for exhaustion. This also applies when two
-attempts currently draw from the same range. The standard strategy selects
-settings from the SCF behavior and switches to local-TF from attempt ten.
+attempts currently draw from the same range. Adaptive mixing numbers its
+beta draws separately from extensions that retain the current beta. The
+standard strategy selects settings from the SCF behavior and switches to
+local-TF from attempt ten.
 
-The random strategies copy the QC settings of run 1 for the same keyword
-and step. The other strategies copy the preceding run. _mod_attr() keeps the
-QC attributes and input dictionary in sync. istate selects the starting State
-and fstate selects the State receiving the results. A report message ends
-with a newline and separates the output path from the action with ' --> '.
+The random strategies and adaptive beta draws copy the QC settings of run 1
+for the same keyword and step. A same-beta extension copies the preceding
+run. _mod_attr() keeps the QC attributes and input dictionary in sync.
+istate selects the starting State and fstate selects the State receiving
+the results. A report message ends with a newline and separates the output
+path from the action with ' --> '.
 
 A Job passes the same recovery name to electronic and geometry optimization
 recovery. A new strategy for a relax or vc-relax Job should support both.
@@ -62,7 +65,9 @@ def recover_qe_scf(comp: object, recovery: str='standard', debug: int=0) -> tupl
     'standard' adjusts mixing according to the last SCF cycle. 'solver_and_mixing'
     tries up to six recoveries and can extend a slowly converging SCF to 500
     iterations. 'random_mixing' varies beta. 'random_all' varies the solver,
-    mixing mode, beta and history. Each random strategy allows five attempts.
+    mixing mode, beta and history. Both allow five attempts. For relax and
+    vc-relax, 'adaptive_mixing' allows three beta draws with progressively
+    looser starting thresholds and extends slowly converging SCFs.
     Every SCF recovery requests high verbosity for diagnosing convergence.
 
     Parameters:
@@ -89,10 +94,12 @@ def recover_qe_scf(comp: object, recovery: str='standard', debug: int=0) -> tupl
         qc_data, message = _recover_scf_solver_and_mixing(comp,attempt_number,runs,debug=debug)
     elif recovery == 'random_mixing':
         qc_data, message = _recover_scf_random_mixing(comp,attempt_number,runs)
+    elif recovery == 'adaptive_mixing':
+        qc_data, message = _recover_scf_adaptive_mixing(comp,runs,debug=debug)
     elif recovery == 'random_all':
         qc_data, message = _recover_scf_random_all(comp,attempt_number,runs)
     else:
-        raise ValueError(f"RECOVER_QE_SCF: Unknown recovery strategy {recovery!r}. Available: 'standard', 'solver_and_mixing', 'random_mixing', 'random_all'")
+        raise ValueError(f"RECOVER_QE_SCF: Unknown recovery strategy {recovery!r}. Available: 'standard', 'solver_and_mixing', 'random_mixing', 'adaptive_mixing', 'random_all'")
 
     ## Requests high verbosity and uses fstate as istate when that State has coordinates.
     if qc_data is None: return None, message
@@ -110,8 +117,8 @@ def recover_qe_opt(comp: object, recovery: str='standard', debug: int=0) -> tupl
     the initial State. Recovery runs have no fixed limit and warn from the
     tenth attempt.
 
-    'solver_and_mixing', 'random_mixing' and 'random_all' use this same
-    optimization policy. Each selects its own settings for SCF recovery.
+    'solver_and_mixing', 'random_mixing', 'adaptive_mixing' and 'random_all'
+    use this same optimization policy. Each selects its own settings for SCF recovery.
 
     Parameters:
         comp (object): Preceding relax or vc-relax Computation.
@@ -370,6 +377,64 @@ def _recover_scf_random_mixing(comp: object, attempt_number: int, runs: list) ->
 
     qc_data._mod_attr('mix_beta',choice(available))
     qc_data._mod_attr('elec_maxstep',elec_maxstep)
+    return qc_data, ''
+
+######
+def _recover_scf_adaptive_mixing(comp: object, runs: list, debug: int=0) -> tuple[object | None,str]:
+    """Extends a promising SCF or tries a fresh beta and threshold pair for a QE relaxation.
+
+    Allows three beta draws of 100 iterations each. Same-beta extensions
+    increase the iteration limit up to 500. Returns None and a message when
+    the strategy is exhausted or the Computation is unsuitable.
+    """
+    if comp.type not in ['relax','vc-relax']:
+        return None, f"{comp.out_path} --> 'adaptive_mixing' requires a QE relax or vc-relax calculation.\n"
+
+    # Gives a steadily improving SCF more iterations with its current settings.
+    if not hasattr(comp,'output'): comp.create_output(debug=max(debug-1,0))
+    behavior    = comp.output.assess_scf_convergence(debug=max(debug-1,0))
+    old_maxstep = comp.qc_data.elec_maxstep
+    if behavior == 'slow' and old_maxstep < 500:
+        qc_data = deepcopy(comp.qc_data)
+        maxstep = min(max(old_maxstep+100,int(old_maxstep*1.5)),500)
+        qc_data._mod_attr('elec_maxstep',maxstep)
+        if debug > 0: print(f'RECOVER_QE_SCF: Extending the same beta from {old_maxstep} to {maxstep} iterations.')
+        return qc_data, ''
+
+    # Counts beta changes made by this strategy. Extending the same beta leaves the count unchanged.
+    origin         = 'qe_scf_recovery_adaptive_mixing'
+    attempt_number = 1
+    runs           = sorted(runs,key=lambda run: run.run_number)
+    for previous, retry in zip(runs,runs[1:]):
+        if getattr(retry,'origin',None) == origin and retry.qc_data.mix_beta != previous.qc_data.mix_beta:
+            attempt_number += 1
+
+    # Each new beta starts at 100 iterations and can reach a threshold of 1e-10 Ry during BFGS.
+    if attempt_number == 1:
+        elec_conv = 1e-8
+        upscale   = 100
+    elif attempt_number == 2:
+        elec_conv = 1e-7
+        upscale   = 1000
+    elif attempt_number == 3:
+        elec_conv = 1e-6
+        upscale   = 10000
+    else:
+        return None, f"{comp.out_path} --> Three 'adaptive_mixing' QE SCF beta trials exhausted.\n"
+
+    qc_data = _original_scf_settings(comp)
+    if qc_data is None: return None, f"{comp.out_path} --> 'adaptive_mixing' requires the QC settings from run 1 of this keyword and step.\n"
+    tried_betas = [qc_data.mix_beta,comp.qc_data.mix_beta]
+    for run in runs:
+        if getattr(run,'origin',None) == origin: tried_betas.append(run.qc_data.mix_beta)
+    available = _available_mixing_betas(tried_betas)
+    if not available: return None, f"{comp.out_path} --> No well-separated mixing_beta remains.\n"
+
+    qc_data._mod_attr('mix_beta',choice(available))
+    qc_data._mod_attr('elec_maxstep',100)
+    qc_data._mod_attr('elec_conv',elec_conv)
+    qc_data._mod_attr('upscale',upscale)
+    if debug > 0: print(f'RECOVER_QE_SCF: Beta trial {attempt_number}/3 sets elec_conv={elec_conv:g} Ry and upscale={upscale}.')
     return qc_data, ''
 
 ######
