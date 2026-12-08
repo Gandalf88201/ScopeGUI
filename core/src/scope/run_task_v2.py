@@ -23,9 +23,8 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
         inp_paths (list): SCOPE task files, processed in order.
         global_env (str | object): Environment file or loaded Environment.
         handle_errors (bool): Archives failed outputs and allow same-run retries.
-        debug (int): At 1, prints a numbered trace of setup, file checks,
-            registration, submission and recovery for each Job. Higher levels
-            include details from the parsers and queue checks.
+        debug (int): At 1, prints a numbered trace and a final recap.
+            Higher levels include details from the parsers and queue checks.
 
     Returns:
         str: Unresolved failures or exhausted recovery strategies.
@@ -39,7 +38,10 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
     # verify_status() lists the supplied parent directory when printing its trace.
     status_debug = debug if os.path.dirname(sys_path) else 0
     if not verify_status(sys_path, inp_paths, debug=status_debug):
-        if debug > 0: print(f'RUN_TASK, step 0.2: Skipping {sys_path}. No requested branch is active.')
+        if debug > 0:
+            print(f'RUN_TASK, step 0.2: Skipping {sys_path}.')
+            system_name = os.path.splitext(os.path.basename(sys_path))[0]
+            print_run_recap(system_name, len(inp_paths), set(), '', skip_reason='No requested branch is active.')
         return ''
 
     # Loads System
@@ -53,6 +55,8 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
     if not verify_paths(global_env, system, debug=debug): raise ValueError('RUN_TASK: Path verification failed')
     report = ''
     unavailable_branches = set()
+    jobs_seen = set()
+    jobs_evaluated = set()
 
     for task_number, inp_path in enumerate(inp_paths,1):
         if debug > 0:
@@ -110,6 +114,7 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
             else:
                 if debug > 0: print('RUN_TASK, step 2.2: Checking stored Job settings.')
                 job.check_job_data(inp_path=inp_path, debug=debug)
+            if debug > 0: jobs_seen.add(job)
             if not job.check_requisites(debug=max(debug-1,0)):
                 if debug > 0:
                     if not job.requisites_fulfilled: print(f'RUN_TASK, step 2.3: Waiting for required Jobs: {job.requisites}')
@@ -135,6 +140,7 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
                 # Recognizes individual submissions made before this Job used arrays.
                 active_names = {active_jobs[job_id][1] for job_id in active_ids if job_id.isdigit()}
                 array_computations = []
+                skipped_active = 0
 
             # 3) Processes each Computation, including continuations appended during this invocation.
             report += job.set_computations_from_setup(qc_data, debug=debug) or ''
@@ -142,29 +148,79 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
             for comp_number, comp in enumerate(job.computations,1):
                 if debug > 0:
                     keyword = f' -> Keyword: {comp.keyword!r}' if comp.keyword else ''
-                    border = '-' * 74
-                    print(f'\n{border}\n {system.name} -> {branch.name} -> {workflow.name} -> {job.name} -> Step: {comp.step} -> Run: {comp.run_number}{keyword}\n{border}')
+                    print_run_heading(f' {system.name} -> {branch.name} -> {workflow.name} -> {job.name} -> Step: {comp.step} -> Run: {comp.run_number}{keyword}')
                     print(f'RUN_TASK, step 3.0: Job {job_number}/{len(workflow.jobs)}, computation {comp_number}/{len(job.computations)}')
                 if array_computations is not None and not options.ignore_submitted:
                     if str(getattr(comp,'job_id',None)) in active_ids or comp.name in active_names:
+                        skipped_active += 1
                         if debug > 0: print('    Already queued or running. Waiting for output.')
                         continue
                 message = process_computation(comp, inp_path, global_env, options, handle_errors=handle_errors, array_computations=array_computations, debug=debug)
                 if debug > 0 and message: print(f'    {message.rstrip()}')
                 report += message
 
-            # 6) Updates aggregate status and saves pending changes.
             job.register(debug=max(debug-1,0))
             workflow.register(debug=max(debug-1,0))
+            if debug > 0: jobs_evaluated.add(job)
+
+            # 5.4) Submits the collected finite-difference Computations.
+            if debug > 0 and array_computations is not None:
+                print_findiff_summary(job, len(array_computations), skipped_active)
             if array_computations:
-                report += submit_findiff_arrays(job, array_computations, global_env, options, active_jobs, debug=debug)
+                message = submit_findiff_arrays(job, array_computations, global_env, options, active_jobs, debug=debug)
+                if debug > 0 and message: print(f'    {message.rstrip()}')
+                report += message
+
+        # 6) Updates branch status and saves pending changes.
         branch.register(debug=max(debug-1,0))
         if getattr(system,'should_save',False):
-            if debug > 0: print(f'RUN_TASK, step 6: Saving {system.system_file}')
+            if debug > 0: print_run_heading(f'RUN_TASK, step 6: Saving {system.system_file}')
             system.save()
+    if debug > 0:
+        print_run_recap(system.name, len(inp_paths), jobs_evaluated, report, skipped_jobs=len(jobs_seen-jobs_evaluated))
     return report
 
+#####################
+# Report formatting #
+#####################
+def print_run_heading(heading: str) -> None:
+    """Prints a heading between horizontal rules."""
+    border = '-' * 74
+    print(f'\n{border}\n{heading}\n{border}')
 
+######
+def print_run_recap(system_name: str, task_count: int, jobs: set, report: str, *, skipped_jobs: int=0, skip_reason: str='') -> None:
+    """Summarizes the final status of the Jobs evaluated during this invocation."""
+    print_run_heading(f'RUN_TASK: Recap for {system_name}')
+    print(f'    Task files supplied: {task_count}.')
+    if skip_reason:
+        print(f'    {skip_reason}')
+        return
+
+    finished   = sum(job.isfinished for job in jobs)
+    successful = sum(job.isfinished and job.isgood for job in jobs)
+    print(f'    Jobs evaluated: {len(jobs)}. Successful: {successful}. Unfinished: {len(jobs)-finished}.')
+    if finished > successful: print(f'    Jobs finished without passing their checks: {finished-successful}.')
+    if skipped_jobs: print(f'    Jobs skipped before setup: {skipped_jobs}.')
+    if report: print('    See the returned report for items that need attention.')
+    else:      print('    No follow-up messages in the report.')
+
+######
+def print_findiff_summary(job: object, ready: int, skipped_active: int) -> None:
+    """Prints the Job and the number of Computations considered for array submission."""
+    workflow = job._workflow
+    branch   = workflow._branch
+    print_run_heading(f'RUN_TASK, step 5.4: Finite-difference array submission\n {branch._system.name} -> {branch.name} -> {workflow.name} -> {job.name}')
+    print(f'    Computations ready to submit: {ready}. Skipped (queued or running): {skipped_active}.')
+
+######
+def print_findiff_capacity(environment: object, active_jobs: int, active_cores: int, deferred: int) -> None:
+    """Reports queue usage against the task limits and work deferred by those limits."""
+    print(f'    Queue usage: {active_jobs}/{environment.max_jobs} job slots, {active_cores}/{environment.max_procs} cores.')
+    print(f'    Each Computation requests {environment.requested_procs} cores.')
+    if deferred: print(f'    Waiting for job or core capacity. Computations deferred: {deferred}.')
+
+########
 def submit_findiff_arrays(job: object, computations: list, environment: object, options: object, active_jobs: dict, debug: int=0) -> str:
     """Prepares and submits eligible finite-difference SCFs in job arrays.
 
@@ -192,9 +248,8 @@ def submit_findiff_arrays(job: object, computations: list, environment: object, 
     available_jobs = environment.max_jobs - len(active_jobs)
     available_cores = environment.max_procs - active_cores
     count = int(min(len(computations),available_jobs,available_cores//procs))
-    if count <= 0:
-        if debug > 0: print('    Waiting for job or core capacity to submit finite differences.')
-        return ''
+    if debug > 0: print_findiff_capacity(environment, len(active_jobs), active_cores, len(computations)-max(count,0))
+    if count <= 0: return ''
 
     system = job._workflow._branch._system
     job_name = f'{system.name}_{job.source.name}_{job.name}'
@@ -221,8 +276,6 @@ def submit_findiff_arrays(job: object, computations: list, environment: object, 
         print(f'Submitted {environment.scheduler.upper()} array {array_id} for {job_name} ({len(members)} Computations)')
         if system.should_save:
             return f'{system.system_file} --> Could not save the Computation IDs for array {array_id}.\n'
-    if debug > 0 and count < len(computations):
-        print(f'    {len(computations)-count} finite-difference Computations are waiting for job or core capacity.')
     return ''
 
 
