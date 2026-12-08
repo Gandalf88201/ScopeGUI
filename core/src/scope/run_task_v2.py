@@ -23,7 +23,7 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
         inp_paths (list): SCOPE task files, processed in order.
         global_env (str | object): Environment file or loaded Environment.
         handle_errors (bool): Archives failed outputs and allow same-run retries.
-        debug (int): At 1, prints a numbered trace and a final recap.
+        debug (int): At 1, prints a numbered trace and a final summary.
             Higher levels include details from the parsers and queue checks.
 
     Returns:
@@ -54,6 +54,7 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
         global_env = load_binary(global_env)
     if not verify_paths(global_env, system, debug=debug): raise ValueError('RUN_TASK: Path verification failed')
     report = ''
+    saved_to = None
     unavailable_branches = set()
     jobs_seen = set()
     jobs_evaluated = set()
@@ -148,7 +149,7 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
             for comp_number, comp in enumerate(job.computations,1):
                 if debug > 0:
                     keyword = f' -> Keyword: {comp.keyword!r}' if comp.keyword else ''
-                    print_run_heading(f' {system.name} -> {branch.name} -> {workflow.name} -> {job.name} -> Step: {comp.step} -> Run: {comp.run_number}{keyword}')
+                    print_inside_heading(f' {system.name} -> {branch.name} -> {workflow.name} -> {job.name} -> Step: {comp.step} -> Run: {comp.run_number}{keyword}')
                     print(f'RUN_TASK, step 3.0: Job {job_number}/{len(workflow.jobs)}, computation {comp_number}/{len(job.computations)}')
                 if array_computations is not None and not options.ignore_submitted:
                     if str(getattr(comp,'job_id',None)) in active_ids or comp.name in active_names:
@@ -174,24 +175,24 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
         # 6) Updates branch status and saves pending changes.
         branch.register(debug=max(debug-1,0))
         if getattr(system,'should_save',False):
-            if debug > 0: print_run_heading(f'RUN_TASK, step 6: Saving {system.system_file}')
             system.save()
+            saved_to = None if system.should_save else system.system_file
     if debug > 0:
-        print_run_recap(system.name, len(inp_paths), jobs_evaluated, report, skipped_jobs=len(jobs_seen-jobs_evaluated))
+        print_run_recap(system.name, len(inp_paths), jobs_evaluated, report, skipped_jobs=len(jobs_seen-jobs_evaluated), saved_to=saved_to)
     return report
 
 #####################
 # Report formatting #
 #####################
-def print_run_heading(heading: str) -> None:
+def print_inside_heading(heading: str) -> None:
     """Prints a heading between horizontal rules."""
     border = '-' * 74
     print(f'\n{border}\n{heading}\n{border}')
 
 ######
-def print_run_recap(system_name: str, task_count: int, jobs: set, report: str, *, skipped_jobs: int=0, skip_reason: str='') -> None:
-    """Summarizes the final status of the Jobs evaluated during this invocation."""
-    print_run_heading(f'RUN_TASK: Recap for {system_name}')
+def print_run_recap(system_name: str, task_count: int, jobs: set, report: str, *, skipped_jobs: int=0, skip_reason: str='', saved_to: str | None=None) -> None:
+    """Summarizes the Jobs evaluated during this invocation and includes the path of a successful task save."""
+    print_inside_heading(f'RUN_TASK: Summary for {system_name}')
     print(f'    Task files supplied: {task_count}.')
     if skip_reason:
         print(f'    {skip_reason}')
@@ -204,13 +205,14 @@ def print_run_recap(system_name: str, task_count: int, jobs: set, report: str, *
     if skipped_jobs: print(f'    Jobs skipped before setup: {skipped_jobs}.')
     if report: print('    See the returned report for items that need attention.')
     else:      print('    No follow-up messages in the report.')
+    if saved_to: print(f'    Saved to {saved_to}')
 
 ######
 def print_findiff_summary(job: object, ready: int, skipped_active: int) -> None:
     """Prints the Job and the number of Computations considered for array submission."""
     workflow = job._workflow
     branch   = workflow._branch
-    print_run_heading(f'RUN_TASK, step 5.4: Finite-difference array submission\n {branch._system.name} -> {branch.name} -> {workflow.name} -> {job.name}')
+    print_inside_heading(f'RUN_TASK: Finite-differences Summary for {branch._system.name} -> {branch.name} -> {workflow.name} -> {job.name}')
     print(f'    Computations ready to submit: {ready}. Skipped (queued or running): {skipped_active}.')
 
 ######
