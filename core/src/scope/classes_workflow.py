@@ -1110,6 +1110,7 @@ class Computation(object):
         step (int):                     Step number in the job setup.
         run_number (int):               Retry or update counter.
         origin (str | None):            Creation reason, such as 'g16_ts_recovery_standard'; None for ordinary Computations.
+        job_id (int | str | None):     Last scheduler ID, when recorded. Array elements use 'arrayID_index' on Slurm and 'arrayID.index' on SGE.
         wf_path (str | None):           Planned wf location when job_data.save_wf is enabled, otherwise None.
         energy (float | None):          Created by energy registration, in Hartree.
         forces (list | None):           Created by optimization registration, in the parser's units.
@@ -1118,6 +1119,7 @@ class Computation(object):
         set_name():                     Builds the computation name.
         set_paths():                    Builds input, output, and submission paths.
         check_files():                  Checks expected files on disk.
+        prepare_input():                Writes or reuses the computation input file.
         create_output():                Creates a parser object for the output.
         run():                          Generates inputs and optionally submits.
         register():                     Parses and registers output data.
@@ -1450,9 +1452,29 @@ class Computation(object):
         os.chdir(currdir)  ## We go back to the original directory
  
 ###########################################
+    def prepare_input(self, overwrite: bool=False, debug: int=0) -> str:
+        """Writes or reuses the input file and returns its path.
+
+        Uses the Computation's current QC settings and any resources already
+        assigned to it. Overwrites an existing input only when requested.
+        """
+        self.check_files()
+        if self.input_exists and not overwrite: return self.inp_path
+
+        if debug > 0: print('COMPUTATION.PREPARE_INPUT: Creating input file')
+        if self.software == 'g16':
+            from scope.software.gaussian.g16_input import gen_g16_input
+            gen_g16_input(self, debug=debug)
+        elif self.software == 'qe':
+            from scope.software.quantum_espresso.qe_input import gen_qe_input
+            gen_qe_input(self, debug=debug)
+        else:
+            raise ValueError(f'COMPUTATION.PREPARE_INPUT: Unsupported software {self.software!r}')
+        return self.inp_path
+
     def run(self, environment: object, options: object, debug: int=0) -> None:
-        from scope.software.quantum_espresso.qe_input    import gen_qe_input, gen_qe_subfile 
-        from scope.software.gaussian.g16_input           import gen_g16_input, gen_g16_subfile 
+        from scope.software.quantum_espresso.qe_input    import gen_qe_subfile
+        from scope.software.gaussian.g16_input           import gen_g16_subfile
 
         ## 0-Checks that Resources are available
         if options.want_submit: sent_procs, sent_jobs = environment.get_user_requested(debug=debug)
@@ -1475,11 +1497,7 @@ class Computation(object):
             ## 1.1-Adds Resources
             self.add_submission_init(nprocs=askprocs, queue=askqueue)
             ## 1.2-Creates Files
-            self.check_files()
-            if not self.input_exists or options.overwrite_inputs:
-                if debug > 0: print(f"COMPUTATION.RUN: Creating Input File")
-                if self.software == 'g16':  gen_g16_input(self, debug=debug)
-                elif self.software == 'qe': gen_qe_input(self, debug=debug)
+            self.prepare_input(overwrite=options.overwrite_inputs, debug=debug)
             if not self.subfile_exists or options.overwrite_inputs:
                 #if debug > 0: print(f"COMPUTATION.RUN: Creating Submission File")
                 if self.software == 'g16':  gen_g16_subfile(self, queue=askqueue, module=environment.g16_module, procs=askprocs, savechk=False, launcher=getattr(environment, 'g16_launcher', None), debug=debug)

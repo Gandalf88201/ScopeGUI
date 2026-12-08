@@ -172,6 +172,7 @@ def check_environment_data(data: object, debug: int=0) -> None:
     Accepted values:
         - job_priority: 'normal' (scheduler default), 'low' or 'lowest'. Low and lowest request
           Slurm nice values of 50 and 100, or SGE priorities of -50 and -100, respectively.
+        - max_array_size: positive integer limiting the number of Computations per job array (default 100).
         - time_limit: any format accepted by parse_time(), with a minimum of one minute, or None to use the queue limit.
           Bare numbers are minutes. Examples include 30, '1w', '2d12h30m' and '90s'.
 
@@ -180,6 +181,10 @@ def check_environment_data(data: object, debug: int=0) -> None:
     priority = getattr(data,'job_priority','normal')
     if not isinstance(priority,str) or priority not in ['normal', 'low', 'lowest']:
         raise ValueError(f"CHECK_ENVIRONMENT_DATA: job_priority must be 'normal', 'low' or 'lowest', got {priority!r}")
+
+    array_size = getattr(data,'max_array_size',100)
+    if isinstance(array_size,bool) or not isinstance(array_size,(int,np.integer)) or array_size < 1:
+        raise ValueError(f'CHECK_ENVIRONMENT_DATA: max_array_size must be a positive integer, got {array_size!r}')
 
     value = getattr(data,'time_limit',None)
     if value is None:
@@ -340,6 +345,7 @@ def fill_environment_data(data: object, debug: int=0):
     if not hasattr(data,"requested_procs"):   data._add_attr("requested_procs",int(1)) 
     if not hasattr(data,"max_jobs"):          data._add_attr("max_jobs",int(100)) 
     if not hasattr(data,"max_procs"):         data._add_attr("max_procs",int(320)) 
+    if not hasattr(data,"max_array_size"):    data._add_attr("max_array_size",100)
     if not hasattr(data,"method"):            data._add_attr("method","weighted") 
     if not hasattr(data,"time_limit"):        data._add_attr("time_limit",None)
     if not hasattr(data,"job_priority"):      data._add_attr("job_priority","normal")

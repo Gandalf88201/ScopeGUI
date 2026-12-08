@@ -12,6 +12,7 @@ import numpy as np
 from scope.classes_input import interpret_workflow_from_user, set_input_data
 from scope.read_write import load_binary
 from scope.run_task import verify_files, verify_paths, verify_status
+from scope.submission import get_active_jobs, submit_job_array
 
 ########
 def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle_errors: bool=False, debug: int=0) -> str:
@@ -119,6 +120,22 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
                 print(f'RUN_TASK, step 2.4: Setting up computations (job_setup={job.job_setup!r}).')
                 job_number = workflow.jobs.index(job)+1
 
+            array_computations = None
+            if job.job_setup == 'findiff' and options.want_submit:
+                if global_env.scheduler not in ['slurm','sge']:
+                    report += f'{job.path} --> Submitting a findiff Job with run_task_v2 requires Slurm or SGE.\n'
+                    continue
+                try:
+                    active_jobs = get_active_jobs(global_env)
+                except RuntimeError as exc:
+                    report += f'{job.path} --> {exc}\n'
+                    continue
+                jobdir = os.path.realpath(job.path)
+                active_ids = {job_id for job_id, (_,_,path) in active_jobs.items() if path is None or os.path.realpath(path) == jobdir}
+                # Recognizes individual submissions made before this Job used arrays.
+                active_names = {active_jobs[job_id][1] for job_id in active_ids if job_id.isdigit()}
+                array_computations = []
+
             # 3) Processes each Computation, including continuations appended during this invocation.
             report += job.set_computations_from_setup(qc_data, debug=debug) or ''
             if debug > 0 and not job.computations: print('    No computations to process for this Job.')
@@ -128,21 +145,89 @@ def run_task_v2(sys_path: str, inp_paths: list, global_env: str | object, handle
                     border = '-' * 74
                     print(f'\n{border}\n {system.name} -> {branch.name} -> {workflow.name} -> {job.name} -> Step: {comp.step} -> Run: {comp.run_number}{keyword}\n{border}')
                     print(f'RUN_TASK, step 3.0: Job {job_number}/{len(workflow.jobs)}, computation {comp_number}/{len(job.computations)}')
-                message = process_computation(comp, inp_path, global_env, options, handle_errors=handle_errors, debug=debug)
+                if array_computations is not None and not options.ignore_submitted:
+                    if str(getattr(comp,'job_id',None)) in active_ids or comp.name in active_names:
+                        if debug > 0: print('    Already queued or running. Waiting for output.')
+                        continue
+                message = process_computation(comp, inp_path, global_env, options, handle_errors=handle_errors, array_computations=array_computations, debug=debug)
                 if debug > 0 and message: print(f'    {message.rstrip()}')
                 report += message
 
             # 6) Updates aggregate status and saves pending changes.
             job.register(debug=max(debug-1,0))
             workflow.register(debug=max(debug-1,0))
+            if array_computations:
+                report += submit_findiff_arrays(job, array_computations, global_env, options, active_jobs, debug=debug)
         branch.register(debug=max(debug-1,0))
         if getattr(system,'should_save',False):
             if debug > 0: print(f'RUN_TASK, step 6: Saving {system.system_file}')
             system.save()
     return report
 
+
+def submit_findiff_arrays(job: object, computations: list, environment: object, options: object, active_jobs: dict, debug: int=0) -> str:
+    """Prepares and submits eligible finite-difference SCFs in job arrays.
+
+    Limits each array by the task setting and the cluster's array limit.
+    Counts the current queue elements against the task's job and CPU budgets.
+    Assigns resources before preparing inputs. Saves the System after each
+    accepted array with the element ID assigned to each Computation.
+
+    Returns:
+        str: Submission issue, or an empty string after submitting available work.
+    """
+    from tempfile import mkstemp
+    from scope.software.quantum_espresso.qe_input import gen_qe_array_subfile
+
+    array_size = environment.max_array_size
+    if not hasattr(environment,'job_array_max_size'):
+        environment.read_job_array_max_size(debug=max(debug-1,0))
+    cluster_limit = environment.job_array_max_size
+    if cluster_limit is not None: array_size = min(array_size,cluster_limit)
+    if array_size == 0: return f'{job.path} --> Job arrays are disabled on this cluster.\n'
+
+    procs = environment.requested_procs
+    if procs < 1: return f'{job.path} --> A findiff array requires at least one core per Computation.\n'
+    active_cores = sum(cores for cores,_,_ in active_jobs.values())
+    available_jobs = environment.max_jobs - len(active_jobs)
+    available_cores = environment.max_procs - active_cores
+    count = int(min(len(computations),available_jobs,available_cores//procs))
+    if count <= 0:
+        if debug > 0: print('    Waiting for job or core capacity to submit finite differences.')
+        return ''
+
+    system = job._workflow._branch._system
+    job_name = f'{system.name}_{job.source.name}_{job.name}'
+    id_separator = '.' if environment.scheduler == 'sge' else '_'
+    for start in range(0,count,array_size):
+        members = computations[start:min(start+array_size,count)]
+        queue = environment.get_best_queue(debug=max(debug-1,0))
+        if queue is None: return f'{job.path} --> No available partition for the findiff array.\n'
+        for comp in members:
+            comp.add_submission_init(nprocs=procs, queue=queue)
+            comp.prepare_input(overwrite=options.overwrite_inputs, debug=debug)
+
+        descriptor, sub_path = mkstemp(prefix=f'{job_name}.array-',suffix='.sub',dir=job.path)
+        os.close(descriptor)
+        task_ids = gen_qe_array_subfile(members, sub_path, job_name, queue, module=environment.qe_module, procs=procs, launcher=getattr(environment,'qe_launcher',None), debug=debug)
+        try:
+            array_id = submit_job_array(sub_path, environment)
+        except RuntimeError as exc:
+            return f'{job.path} --> {exc}\n'
+        for task_id, comp in zip(task_ids,members):
+            comp.job_id = f'{array_id}{id_separator}{task_id}'
+        system.should_save = True
+        system.save()
+        print(f'Submitted {environment.scheduler.upper()} array {array_id} for {job_name} ({len(members)} Computations)')
+        if system.should_save:
+            return f'{system.system_file} --> Could not save the Computation IDs for array {array_id}.\n'
+    if debug > 0 and count < len(computations):
+        print(f'    {len(computations)-count} finite-difference Computations are waiting for job or core capacity.')
+    return ''
+
+
 ########
-def process_computation(comp: object, inp_path: str, environment: object, options: object, handle_errors: bool=False, debug: int=0) -> str:
+def process_computation(comp: object, inp_path: str, environment: object, options: object, handle_errors: bool=False, *, array_computations: list | None=None, debug: int=0) -> str:
     """Processes one Computation using the current task input and available files.
 
     Refreshes QC settings, checks for later runs, and locates input/output files.
@@ -156,6 +241,7 @@ def process_computation(comp: object, inp_path: str, environment: object, option
         environment (object): Environment used for queue checks and submission.
         options (object): Submission and overwrite settings from the task.
         handle_errors (bool): Allows failed-output archiving and same-run retries.
+        array_computations (list | None): Collects eligible attempts for a findiff array.
 
     Returns:
         str: Messages requiring attention, or '' when there is nothing to report.
@@ -179,7 +265,7 @@ def process_computation(comp: object, inp_path: str, environment: object, option
             comp.delete_lines()
             comp.delete_output()
             system.should_save = True
-        return handle_pending_computation(comp, environment, options, debug=debug)
+        return handle_pending_computation(comp, environment, options, array_computations=array_computations, debug=debug)
     if not comp.input_exists:
         if comp.has_update:
             if debug > 0: print('    Input missing for a superseded run. Keeping its output.')
@@ -196,13 +282,14 @@ def process_computation(comp: object, inp_path: str, environment: object, option
         action = 'RUN_TASK, step 4: Using previously registered' if was_registered else '    Registered'
         result = 'last complete optimization geometry' if comp.status == 'no_scf_convergence' and comp.type in ['relax','vc-relax','opt','ts'] else 'results'
         print(f'{action} {result} on State {comp.qc_data.fstate!r} (status={comp.status}).')
-    return handle_continuation(comp, environment, options, registration_worked=worked, handle_errors=handle_errors, debug=debug)
+    return handle_continuation(comp, environment, options, registration_worked=worked, handle_errors=handle_errors, array_computations=array_computations, debug=debug)
 
 
-def handle_pending_computation(comp: object, environment: object, options: object, debug: int=0) -> str:
+def handle_pending_computation(comp: object, environment: object, options: object, *, array_computations: list | None=None, debug: int=0) -> str:
     """Checks whether a Computation can be submitted.
 
-    Calls comp.run() for resource selection and submission.
+    Queues the attempt for an array when collecting finite differences.
+    Other submissions use comp.run() for resource selection and submission.
     Skips when submission is disabled or a later run exists. 
     Preceding steps with the same keyword must have their
     input/output files and be registered and finished. 
@@ -235,24 +322,29 @@ def handle_pending_computation(comp: object, environment: object, options: objec
             return ''
 
     # In general, check whether the current attempt is queued or running before submission.
-    comp.check_submission_status(environment, debug=max(debug-1,0))
-    if comp.isrunning and not options.ignore_submitted:
-        if debug > 0: print('    Already queued or running. Waiting for output.')
-        return ''
+    if array_computations is None:
+        comp.check_submission_status(environment, debug=max(debug-1,0))
+        if comp.isrunning and not options.ignore_submitted:
+            if debug > 0: print('    Already queued or running. Waiting for output.')
+            return ''
 
     # The Computation requires an initial State (istate) with geometry.
     if not comp.verify_state(comp.qc_data.istate): 
         return f"Retry pending for {comp.out_path} --> Initial state '{comp.qc_data.istate}' is missing or lacks geometry.\n"
 
     # Submit the current attempt, which creates input files and queues the job.
-    if debug > 0: print(f'    Requesting submission from State {comp.qc_data.istate!r}.')
-    comp.run(environment, options, debug=debug)
-    # Marks the System for saving, even when submission fails, so that the new run number is recorded.
-    comp._job._workflow._branch._system.should_save = True
+    if array_computations is not None:
+        if debug > 0: print(f'    Adding {comp.inp_name} to the findiff submission list.')
+        array_computations.append(comp)
+    else:
+        if debug > 0: print(f'    Requesting submission from State {comp.qc_data.istate!r}.')
+        comp.run(environment, options, debug=debug)
+        # Marks the System for saving, even when submission fails, so that the new run number is recorded.
+        comp._job._workflow._branch._system.should_save = True
     return ''
 
 
-def handle_continuation(comp: object, environment: object, options: object, registration_worked: bool, handle_errors: bool=False, debug: int=0) -> str:
+def handle_continuation(comp: object, environment: object, options: object, registration_worked: bool, handle_errors: bool=False, *, array_computations: list | None=None, debug: int=0) -> str:
     """Evaluates recovery, optimization continuations and failed-output handling.
 
     Selects SCF recovery when comp.status is no_scf_convergence. Other recovery
@@ -289,7 +381,7 @@ def handle_continuation(comp: object, environment: object, options: object, regi
         if debug > 0: print('RUN_TASK, step 5.2: Checking minimum-search progress.')
         report += comp._job.continue_minimum_search(comp, debug=debug)
     # 4) Failed-output handling
-    report += handle_failed_output(comp, environment, options, handle_errors=handle_errors, continuation_stopped=continuation_stopped, registration_worked=registration_worked, debug=debug)
+    report += handle_failed_output(comp, environment, options, handle_errors=handle_errors, continuation_stopped=continuation_stopped, registration_worked=registration_worked, array_computations=array_computations, debug=debug)
     return report
 
 
@@ -306,7 +398,7 @@ def recover_scf(comp: object, debug: int=0) -> tuple[object | None,str]:
     new_comp, message = set_continuation_computation(comp, 'scf', debug=debug)
     return new_comp, message
 
-def handle_failed_output(comp: object, environment: object, options: object, handle_errors: bool=False, continuation_stopped: bool=False, registration_worked: bool=False, debug: int=0) -> str:
+def handle_failed_output(comp: object, environment: object, options: object, handle_errors: bool=False, continuation_stopped: bool=False, registration_worked: bool=False, *, array_computations: list | None=None, debug: int=0) -> str:
     """Preserves, archives or retries an output whose registration failed.
 
     - This function is called as a last step when evaluation a potential continuation Computation. 
@@ -325,6 +417,7 @@ def handle_failed_output(comp: object, environment: object, options: object, han
         continuation_stopped (bool): Recovery declined another attempt; retain
             the output for inspection.
         registration_worked (bool): Skips all file handling when True.
+        array_computations (list | None): Collects same-run retries for a findiff array.
 
     Returns:
         str: A failure or pending-retry message, or '' if handled/preserved.
@@ -346,7 +439,7 @@ def handle_failed_output(comp: object, environment: object, options: object, han
     if not handle_errors: return f'Registration failed for current attempt: {comp.out_path} --> Inspect the output or rerun with automatic error handling (-e).\n'
 
     # Preserves queued or running aborted attempts unless options.ignore_submitted=True.
-    if comp.status == 'aborted' and options.want_submit:
+    if comp.status == 'aborted' and options.want_submit and array_computations is None:
         comp.check_submission_status(environment, debug=max(debug-1,0))
         if comp.isrunning and not options.ignore_submitted:
             if debug > 0: print('    Already queued or running. Keeping the current output.')
@@ -371,8 +464,12 @@ def handle_failed_output(comp: object, environment: object, options: object, han
         comp.isfinished   = False
         comp.isgood       = False
         if options.want_submit and comp.verify_state(comp.qc_data.istate):
-            if debug > 0: print(f'    Requesting the same run again from State {comp.qc_data.istate!r}.')
-            comp.run(environment, options, debug=debug)
+            if array_computations is not None:
+                if debug > 0: print(f'    Adding {comp.inp_name} to the findiff submission list for a same-run retry.')
+                array_computations.append(comp)
+            else:
+                if debug > 0: print(f'    Requesting the same run again from State {comp.qc_data.istate!r}.')
+                comp.run(environment, options, debug=debug)
             return ''
         if options.want_submit: 
             return f"Retry pending for {comp.out_path} --> Initial state '{comp.qc_data.istate}' is missing or lacks geometry.\n"

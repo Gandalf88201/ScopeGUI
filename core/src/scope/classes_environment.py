@@ -27,6 +27,7 @@ class Environment(object):
         selected_queues (list):         Queues selected for submission.
         method (str):                   Queue scoring strategy.
         time_limit (int | float | None): Task wall time in minutes, including fractional minutes. None uses the queue limit.
+        job_array_max_size (int | None): Cluster-wide limit on elements per job array, when available.
         software_checks (dict):         Most recent static checks of configured software modules.
         qe_launcher (str):              Preferred QE MPI launcher, configurable by the user.
         g16_launcher (str):             Gaussian driver command (normally 'g16').
@@ -208,6 +209,35 @@ class Environment(object):
                 at1 = getattr(local_env,d)
                 self.read_user_queue_list(at1, debug=debug)
         return self.added_attr
+
+    ######
+    def read_job_array_max_size(self, debug: int=0) -> int | None:
+        """Reads and stores the scheduler's cluster-wide array size limit.
+
+        Returns zero when Slurm disables arrays. Returns None if the limit is
+        unavailable or SGE places no limit on the number of tasks per array.
+        """
+        self.job_array_max_size = None
+        if self.scheduler == 'slurm':
+            result = run_command('scontrol show config')
+            if result.ok:
+                settings = {key.strip(): value.strip() for key, _, value in (line.partition('=') for line in result.stdout.splitlines())}
+                size = settings.get('MaxArraySize','')
+                if size.isdigit(): self.job_array_max_size = int(size)
+                for parameter in settings.get('SchedulerParameters','').split(','):
+                    key, _, value = parameter.strip().partition('=')
+                    if key == 'max_array_tasks' and value.isdigit() and self.job_array_max_size is not None:
+                        self.job_array_max_size = min(self.job_array_max_size,int(value))
+                        break
+        elif self.scheduler == 'sge':
+            result = run_command('qconf -sconf')
+            if result.ok:
+                settings = dict(line.split(None,1) for line in result.stdout.splitlines() if len(line.split(None,1)) == 2)
+                size = settings.get('max_aj_tasks','').strip()
+                if size.isdigit(): self.job_array_max_size = int(size) or None
+
+        if debug > 0: print(f'ENV.READ_JOB_ARRAY_MAX_SIZE: {self.job_array_max_size}')
+        return self.job_array_max_size
 
     ######
     def get_mqueues(self, debug: int=0):
@@ -551,7 +581,8 @@ class Environment(object):
             print("\tENV.SET_QUEUES: Identified local computer, returning empty list of available queues")
             return self.available_queues
 
-        if not hasattr(self,"mqueues"):   self.get_mqueues()
+        if self.scheduler in ['slurm','sge']: self.read_job_array_max_size(debug=debug)
+        if not hasattr(self,"mqueues"):       self.get_mqueues()
 
         suggested_names = list(q.name for q in self.mqueues if q.available)
         print("\t-------------------------------------------------------------------------------------")
