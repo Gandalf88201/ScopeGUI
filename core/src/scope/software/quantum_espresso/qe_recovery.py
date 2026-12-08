@@ -66,8 +66,8 @@ def recover_qe_scf(comp: object, recovery: str='standard', debug: int=0) -> tupl
     tries up to six recoveries and can extend a slowly converging SCF to 500
     iterations. 'random_mixing' varies beta. 'random_all' varies the solver,
     mixing mode, beta and history. Both allow five attempts. For relax and
-    vc-relax, 'adaptive_mixing' allows three beta draws with progressively
-    looser starting thresholds and extends slowly converging SCFs.
+    vc-relax, 'adaptive_mixing' tries two betas at each of three starting
+    thresholds and extends slowly converging SCFs.
     Every SCF recovery requests high verbosity for diagnosing convergence.
 
     Parameters:
@@ -383,9 +383,10 @@ def _recover_scf_random_mixing(comp: object, attempt_number: int, runs: list) ->
 def _recover_scf_adaptive_mixing(comp: object, runs: list, debug: int=0) -> tuple[object | None,str]:
     """Extends a promising SCF or tries a fresh beta and threshold pair for a QE relaxation.
 
-    Allows three beta draws of 100 iterations each. Same-beta extensions
-    increase the iteration limit up to 500. Returns None and a message when
-    the strategy is exhausted or the Computation is unsuitable.
+    Draws up to two betas per threshold pair, separated from tried values
+    by at least 0.10. Each draw starts with 100 iterations. Same-beta
+    extensions raise that limit to at most 500. Returns None and a message
+    when the strategy is exhausted or the Computation is unsuitable.
     """
     if comp.type not in ['relax','vc-relax']:
         return None, f"{comp.out_path} --> 'adaptive_mixing' requires a QE relax or vc-relax calculation.\n"
@@ -407,34 +408,58 @@ def _recover_scf_adaptive_mixing(comp: object, runs: list, debug: int=0) -> tupl
     runs           = sorted(runs,key=lambda run: run.run_number)
     for previous, retry in zip(runs,runs[1:]):
         if getattr(retry,'origin',None) == origin and retry.qc_data.mix_beta != previous.qc_data.mix_beta:
+            # Earlier chains used one draw per threshold. Resume at the threshold they reached.
+            if retry.qc_data.elec_conv == 1e-7:   attempt_number = max(attempt_number,3)
+            elif retry.qc_data.elec_conv == 1e-6: attempt_number = max(attempt_number,5)
             attempt_number += 1
 
+    # Sets the allowed beta range and thresholds for each draw.
     # Each new beta starts at 100 iterations and can reach a threshold of 1e-10 Ry during BFGS.
     if attempt_number == 1:
-        elec_conv = 1e-8
-        upscale   = 100
+        beta_range = (0.40,0.80)
+        elec_conv  = 1e-8
+        upscale    = 100
     elif attempt_number == 2:
-        elec_conv = 1e-7
-        upscale   = 1000
+        beta_range = (0.30,0.80)
+        elec_conv  = 1e-8
+        upscale    = 100
     elif attempt_number == 3:
-        elec_conv = 1e-6
-        upscale   = 10000
+        beta_range = (0.20,0.80)
+        elec_conv  = 1e-7
+        upscale    = 1000
+    elif attempt_number == 4:
+        beta_range = (0.20,0.80)
+        elec_conv  = 1e-7
+        upscale    = 1000
+    elif attempt_number == 5:
+        beta_range = (0.20,0.80)
+        elec_conv  = 1e-6
+        upscale    = 10000
+    elif attempt_number == 6:
+        beta_range = (0.20,0.80)
+        elec_conv  = 1e-6
+        upscale    = 10000
     else:
-        return None, f"{comp.out_path} --> Three 'adaptive_mixing' QE SCF beta trials exhausted.\n"
+        return None, f"{comp.out_path} --> 'adaptive_mixing' QE SCF beta trials exhausted.\n"
 
     qc_data = _original_scf_settings(comp)
     if qc_data is None: return None, f"{comp.out_path} --> 'adaptive_mixing' requires the QC settings from run 1 of this keyword and step.\n"
     tried_betas = [qc_data.mix_beta,comp.qc_data.mix_beta]
     for run in runs:
         if getattr(run,'origin',None) == origin: tried_betas.append(run.qc_data.mix_beta)
-    available = _available_mixing_betas(tried_betas)
-    if not available: return None, f"{comp.out_path} --> No well-separated mixing_beta remains.\n"
+    beta_separation = 0.10
+    available = _available_mixing_betas(tried_betas,beta_range=beta_range,min_separation=beta_separation)
+    if not available: return None, f"{comp.out_path} --> No mixing_beta in {beta_range} at least {beta_separation:.2f} from the tried values remains.\n"
 
-    qc_data._mod_attr('mix_beta',choice(available))
+    # Draws from a largest mutually spaced set so early draws leave room for later trials.
+    spaced_betas = [available[0]]
+    for beta in available[1:]:
+        if round(beta-spaced_betas[-1],2) >= beta_separation: spaced_betas.append(beta)
+    qc_data._mod_attr('mix_beta',choice(spaced_betas))
     qc_data._mod_attr('elec_maxstep',100)
     qc_data._mod_attr('elec_conv',elec_conv)
     qc_data._mod_attr('upscale',upscale)
-    if debug > 0: print(f'RECOVER_QE_SCF: Beta trial {attempt_number}/3 sets elec_conv={elec_conv:g} Ry and upscale={upscale}.')
+    if debug > 0: print(f'RECOVER_QE_SCF: Beta trial {attempt_number}/6 sets elec_conv={elec_conv:g} Ry and upscale={upscale}.')
     return qc_data, ''
 
 ######
@@ -514,13 +539,14 @@ def _mixing_settings(qc_data: object) -> tuple:
     if mode == 'local-tf': mode = 'local-TF'
     return solver, mode, qc_data.mix_beta, qc_data.mix_ndim
 
-def _available_mixing_betas(tried_betas: list | tuple=(), beta_range: tuple=(0.20,0.80)) -> list:
-    """Returns beta values in the inclusive range, spaced by 0.02 and at least 0.05 from every tried value."""
-    # Compare in hundredths so a separation of exactly 0.05 is accepted.
+def _available_mixing_betas(tried_betas: list | tuple=(), beta_range: tuple=(0.20,0.80), min_separation: float=0.05) -> list:
+    """Returns beta values on a 0.02 grid that meet the minimum separation from every tried value."""
+    # Compare in hundredths to accept candidates exactly at the minimum distance.
+    separation = 100 * Decimal(str(min_separation))
     tried = [100 * Decimal(str(beta)) for beta in tried_betas]
     available = []
     lower, upper = beta_range
     for value in range(round(100*lower),round(100*upper)+1,2):
-        if all(abs(value - old) >= 5 for old in tried):
+        if all(abs(value - old) >= separation for old in tried):
             available.append(value / 100)
     return available
