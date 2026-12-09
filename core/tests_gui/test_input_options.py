@@ -107,6 +107,19 @@ def test_scope_accepts_every_field_set(software, comp_type, given):
     for s in backend.SECTIONS:
         assert {k for k in settings[s] if backend.applies(backend.OPTION[(s, k)], ctx)} <= keys(text, s)
 
+@pytest.mark.parametrize("section, key, comp_type", [("job_data", "recovery", "relax"), ("qc_data", "diagonalization", "scf"), ("qc_data", "verbosity", "scf")])
+def test_every_quantum_espresso_choice_is_one_scope_knows(section, key, comp_type):
+    """Each choice the form lists passes SCOPE's own checks and is written, so a name SCOPE drops (like 'diverse') is caught here."""
+    from scope.software.quantum_espresso.qe_recovery import recover_qe_scf
+    for choice in backend.OPTION[(section, key)].choices:
+        settings = {s: {} for s in backend.SECTIONS}; settings[section][key] = backend.py_value(choice)
+        text, report, problems = backend.validate_form(**{**FORM, "software": "qe", "comp_type": comp_type, "basis": ""}, settings=settings)
+        assert report.ok and not problems, (choice, report.error, problems)
+        if choice != backend.OPTION[(section, key)].default: assert key in keys(text, section), choice
+    if key == "recovery":                                                          # SCOPE's recovery names, from its error message
+        import inspect; source = inspect.getsource(recover_qe_scf)
+        assert all(f"'{c}'" in source for c in backend.OPTION[(section, key)].choices)
+
 def test_editor_fields(tmp_path):
     pytest.importorskip("PySide6"); os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
