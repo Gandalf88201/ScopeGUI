@@ -334,8 +334,7 @@ class G16_output(object):
         self.all_energies = []
         if len(self.opt_blocks) > 0:
             for idx, b in enumerate(self.opt_blocks):
-                step_energy  = parse_energy_from_step(self.lines[b[0]:b[1]])
-                #step_energy  = parse_energy_from_step(self.lines[b[0]+1:b[1]+1])
+                step_energy  = parse_energy_from_step(self.lines[b[0]:b[1]+1])
                 self.all_energies.append(step_energy)
                 if step_energy is None and debug > 0: print("GET_ALL_ENERGIES: error parsing energy between lines", b)
         else:
@@ -364,7 +363,7 @@ class G16_output(object):
             for idx in range(len(self.opt_blocks)-1,-1,-1):
                 init_line = self.opt_blocks[idx][0]#+1
                 last_line = self.opt_blocks[idx][1]#+1
-                tmp = parse_energy_from_step(self.lines[init_line:last_line])
+                tmp = parse_energy_from_step(self.lines[init_line:last_line+1])
                 if tmp is not None:
                     self.last_energy = tmp; return self.last_energy
             if debug > 0: print("GET_LAST_ENERGY: all energies are None")

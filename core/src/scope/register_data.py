@@ -39,8 +39,8 @@ def reg_optimization(comp: object, debug: int=0):
 
     ### 1-Retrieve the last geometry, and evaluate if it is the converged one (or if it needs to run more)
     labels, new_coord = comp.output.get_geometry_last_complete_block()
-    if new_coord is None:
-        print(f"REG_OPTIMIZATION: received None coordinates from comp.output. State won't be updated")
+    if new_coord is None and getattr(comp,'status',None) != 'no_scf_convergence':
+        print(f"REG_OPTIMIZATION: No complete optimization geometry in {comp.out_path}")
     comp.isgood = comp.output.get_optimization_finished()
     comp.forces = comp.output.get_forces_last_complete_block()
     if labels is not None:
@@ -48,7 +48,7 @@ def reg_optimization(comp: object, debug: int=0):
         assert len(labels) > 0
 
     ### 2-If it is a periodic object, gets the cell vectors as well
-    if comp.source.object_type == "cell": 
+    if new_coord is not None and comp.source.object_type == "cell":
         cellvec, celldim, cellparam = comp.output.get_cell_vectors_last_complete_block()
         if cellvec is None: cellvec, celldim, cellparam = comp.output.get_last_cell_vectors()
         if cellvec is None: print("Couldn't Extract cell vectors from output", comp.out_path)

@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.3
+
+This release updates `scope-qc` to 1.0.3. The compatible add-on versions are `scope-sco` 1.0.1 and `scope-azo` 1.0.1. [Changes since 1.0.2](https://github.com/QTC-IQAC/Scope/compare/d6da32e27c02be1a88f57b515feca57b52dcb25e...415e610d109d79d60335a247fd434a6a96800db5)
+
+### Gaussian 16
+
+- Fixed electronic-energy registration when Gaussian retries an SCF at the same geometry. For a successful `SCF=XQC` recovery, the Computation and final State now store the converged energy.
+- Optimization inputs accept `opt_step_length` for `MaxStep` and `opt_maxstep` for `MaxCycles`. Gaussian `find_minimum` Jobs use `MaxStep=10` from correction cycle 3 and add `CalcAll` from cycle 4.
+
+### Quantum ESPRESSO
+
+- Finite-difference Jobs can use the same initial and final State. The State receives the vibrational modes and retains its optimized geometry, cell, energy and forces. The undisplaced reference SCF keeps its own energy and forces on its Computation and reference State.
+- Isolated-molecule inputs check that `cubeside`, in Bohr, exceeds the molecule’s largest Cartesian span. For QE 7.1 and later, the `HUBBARD` card uses the same species labels as the atomic positions and selects the metal’s orbital shell.
+- `qc_data.diagonalization` selects the electronic solver and defaults to `david`. In `run_task_v2()`, `job_data.recovery='solver_and_mixing'` offers up to five SCF recovery attempts using Davidson and conjugate-gradient solvers with different mixing settings.
+
+### Registration and workflow reporting
+
+- When a Gaussian or QE single-point SCF populates a final State that lacks coordinates, SCOPE also registers the geometry from the output, including the cell for periodic QE calculations.
+- Both runners now evaluate empty Jobs consistently across workflows. Their `isregistered` flag records that SCOPE evaluated the Job, while `isfinished` and `isgood` remain false for an empty Job.
+- At `debug=1`, `run_task_v2()` prints numbered stages and a header for each attempt. The trace shows which results were already registered, whether SCOPE reused or created a continuation, and why a calculation is waiting or being submitted.
+
 ## 1.0.2
 
 This release includes `scope-qc` 1.0.2, `scope-sco` 1.0.1 and `scope-azo` 1.0.1.

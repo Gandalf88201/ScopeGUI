@@ -1,5 +1,6 @@
 import scope.constants 
 from   scope.parse_general import search_string
+from math import isfinite
 import re
 
 ##############
@@ -24,13 +25,11 @@ def parse_force_status(lines):
     return found
 
 def parse_scf_status(lines):
-    linenum1, found1 = search_string("SCF Done", lines, typ="last")
-    linenum2, found2 = search_string("Convergence criterion not met",      lines, typ="last")
-    if found1 and not found2:             return True
-    elif found2:                          
-        if found1 and linenum1 > linenum2: return True ## Case of Quadratic Convergence
-        else:                             return False
-    else:                                 return None
+    """Returns True for a converged SCF, False for a reported failure, or None without a result."""
+    if parse_energy_from_step(lines) is not None: return True
+    for line in reversed(lines):
+        if 'Convergence criterion not met' in line or 'Convergence failure' in line: return False
+    return None
 
 def parse_coord_status(lines):
     linenum, found = search_string("Coordinates (Angstroms)"   , lines, typ="last")
@@ -105,15 +104,32 @@ def parse_forces_from_step(lines, debug: int=0):
 ## PARSING ENERGY ##
 ####################
 def parse_energy_from_step(lines, debug: int=0):
-    ldx, found = search_string("SCF Done", lines, typ='first')        
-    if found:
-        ener = float(lines[ldx].split()[4])
-        return ener
-    else: 
-        print("G16_PARSE: Energy not found in lines.")
-        return None
+    """Reads the electronic energy in Hartree for one Gaussian geometry step.
+
+    If Gaussian retries the SCF, selects the converged attempt. Returns None
+    when the SCF fails or its energy is unavailable.
+    """
+    energy = None
+    for line in reversed(lines):
+        # Gaussian can print a failure immediately before the energy summary, or after it at termination.
+        if 'Convergence criterion not met' in line or 'Convergence failure' in line:
+            energy = None
+            break
+        if energy is not None:
+            # Only diagnostics between this summary and the start of its SCF attempt apply to it.
+            if 'Cycle   1' in line or 'Quadratic Convergence SCF Method' in line or 'SCF Done:' in line: break
+        elif 'SCF Done:' in line:
+            fields = line.partition('=')[2].split()
+            # The unit after the number confirms that the energy was written in full.
+            if len(fields) < 2 or fields[1].lower() != 'a.u.': continue
+            try: value = float(fields[0].upper().replace('D','E'))
+            except ValueError: continue
+            if isfinite(value): energy = value
+    if energy is None and debug > 0: print("G16_PARSE: No converged SCF energy in this step.")
+    return energy
 
 def parse_energy(lines, typ: str='last', debug: int=0):
+    """Reads a printed SCF energy in Hartree by position, including energies from failed attempts."""
     ldx, found = search_string("SCF Done", lines, typ=typ)        
     if found:
         ener = float(lines[ldx].split()[4])

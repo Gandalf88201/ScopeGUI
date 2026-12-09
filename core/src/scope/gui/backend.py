@@ -413,8 +413,11 @@ OPTIONS = (
     Option("job_data", "save_wf", "Keep the wavefunction", "choice", False, "no",
            "Stores the wavefunction of the calculation: 'job' in this job's folder, 'workflow' in one place shared by the workflow's jobs.", ("job", "workflow")),
     Option("job_data", "recovery", "Recovery strategy", "choice", "standard", "standard",
-           "What SCOPE changes to restart a failed Quantum ESPRESSO calculation: 'standard' or 'diverse' (three different attempts). Gaussian has 'standard' only.",
-           ("standard", "diverse"), when=_qe),
+           "How SCOPE's run_task_v2() restarts a Quantum ESPRESSO SCF that did not converge: 'standard' adjusts the mixing from the last SCF "
+           "cycle; 'solver_and_mixing' tries up to five Davidson and conjugate-gradient attempts with different mixing; 'random_mixing' varies "
+           "beta; 'random_all' varies the solver, mode and beta; 'adaptive_mixing' (relax and vc-relax) tries two betas at each of three "
+           "starting values. The scope-run command, which this application uses, ignores it and uses its own recovery.",
+           ("standard", "solver_and_mixing", "random_mixing", "random_all", "adaptive_mixing"), when=_qe, detail=True),
     Option("job_data", "must_be_good", "Followers need success", "bool", True, "True",
            "True: jobs that wait for this one start only if it ends well. False: they start once it has finished, even if it failed, and SCOPE does not retry it automatically when it fails."),
 
@@ -455,6 +458,11 @@ OPTIONS = (
     Option("qc_data", "elec_maxstep", "SCF max. steps", "int", 200, "200", "electron_maxstep.", when=_qe, detail=True),
     Option("qc_data", "mix_beta", "Mixing beta", "float", 0.7, "0.7", "mixing_beta of the SCF cycle; lower it when the SCF oscillates.", when=_qe, detail=True),
     Option("qc_data", "mix_ndim", "Mixing dimension", "int", 8, "8", "mixing_ndim.", when=_qe, detail=True),
+    Option("qc_data", "diagonalization", "Electronic solver", "choice", "david", "david",
+           "diagonalization: 'david' (Davidson), 'cg' (conjugate gradient, slower but sturdier), 'ppcg', 'paro', 'rmm-davidson' or 'rmm-paro'.",
+           ("david", "cg", "ppcg", "paro", "rmm-davidson", "rmm-paro"), when=_qe, detail=True),
+    Option("qc_data", "verbosity", "Output detail", "choice", "low", "low",
+           "verbosity of the Quantum ESPRESSO output: 'high' prints more (eigenvalues at every k-point, and so on).", ("low", "high"), when=_qe, detail=True),
     Option("qc_data", "forc_conv", "Force convergence, Ry/Bohr", "float", 1e-4, "1e-4", "forc_conv_thr of the optimization.",
            when=lambda c: _qe(c) and c["comp_type"] in QE_GEOMETRY),
     Option("qc_data", "opt_maxstep", "Optimization max. steps", "int", 100, "100 for Quantum ESPRESSO; Gaussian's own (300 for ts)",

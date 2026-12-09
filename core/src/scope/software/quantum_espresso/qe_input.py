@@ -137,6 +137,7 @@ def gen_qe_input(comp: object, debug: int=0):
     with open(comp.inp_path, 'w+') as inp:
         print(" &control", file=inp)
         print(f"    calculation='{comp.qc_data.comp_type}'", file=inp)
+        print(f"    verbosity='{getattr(comp.qc_data,'verbosity','low').lower()}'", file=inp)
         print( "    restart_mode='from_scratch'", file=inp)
         print(f"    pseudo_dir ='{PP_path}'", file=inp)
         print( "    disk_io='low'", file=inp)
@@ -225,7 +226,7 @@ def gen_qe_input(comp: object, debug: int=0):
         #// Electrons control ///
         #////////////////////////
         print(f" &electrons", file=inp)
-        print(f"    diagonalization='david'", file=inp)
+        print(f"    diagonalization='{getattr(comp.qc_data,'diagonalization','david').lower()}'", file=inp)
         print(f"    electron_maxstep= {comp.qc_data.elec_maxstep}", file=inp)
         print(f"    conv_thr={comp.qc_data.elec_conv}", file=inp)
         print(f"    mixing_beta={comp.qc_data.mix_beta}", file=inp)
@@ -318,94 +319,180 @@ def gen_qe_subfile(comp: object, queue: object, module: str, procs: int=1, exe: 
     SIGKILL cannot be handled.
     """
     import shlex
-    from scope.submission import gen_job_priority_directive, gen_run_block, gen_sge_time_directives, gen_slurm_time_directives
-    priority_directive = gen_job_priority_directive(queue._environment)
-    warning_signal = 'USR1'
     wf_prepare, wf_store = gen_qe_wf_blocks(comp, debug=debug)
-    stderr_path = shlex.quote(os.path.abspath(os.path.join(comp.path, comp.name+'.stderr')))
-    stdout_path = shlex.quote(os.path.abspath(os.path.join(comp.path, comp.name+'.stdout')))
+    stderr_path = os.path.abspath(os.path.join(comp.path, comp.name+'.stderr'))
+    stdout_path = os.path.abspath(os.path.join(comp.path, comp.name+'.stdout'))
+    launch_command = _qe_launch_command(queue._environment.scheduler, launcher, exe, procs)
 
-    # Retrieve the preferred launcher from the queue's environment if not provided.
-    if launcher is None: launcher = 'srun' if queue._environment.scheduler == 'slurm' else 'mpirun'
+    if debug > 0: print(f"GEN_QE_SUBFILE: Creating submission file for {comp.name}")
+    if debug > 0: print(f"GEN_QE_SUBFILE: Using QE Module From Environment: '{module}'")
+    if debug > 0: print(f"GEN_QE_SUBFILE: Requesting Cores={procs}")
+
+    with open(comp.sub_path, 'w+') as sub:
+        warning_signal = _write_qe_submission_header(sub, queue, comp.name, stdout_path, stderr_path, procs, debug=debug)
+        _write_qe_run(sub, queue, module, launch_command, shlex.quote(comp.inp_name), shlex.quote(comp.out_name), wf_prepare, wf_store, warning_signal)
+    os.chmod(comp.sub_path, 0o777)
+
+
+def gen_qe_array_subfile(computations: list, sub_path: str, job_name: str, queue: object, module: str, procs: int=1, exe: str='pw.x', launcher: str=None, debug: int=0) -> range:
+    """Writes one Slurm or SGE array script for prepared QE Computations from the same Job.
+
+    Each element uses the requested resources and its own input, output and
+    scratch. The Job's wavefunction policy applies to each Computation.
+
+    Returns:
+        range: Task indices in Computation order, starting at zero for Slurm
+            and one for SGE.
+    """
+    import shlex
+    from textwrap import indent
+    scheduler = queue._environment.scheduler
+    if scheduler not in ['slurm','sge']: raise ValueError('GEN_QE_ARRAY_SUBFILE: Slurm or SGE is required')
+    if not computations: raise ValueError('GEN_QE_ARRAY_SUBFILE: At least one Computation is required')
+    job = computations[0]._job
+    jobdir = os.path.abspath(computations[0].path)
+    if any(comp._job is not job or comp.software != 'qe' or os.path.abspath(comp.path) != jobdir for comp in computations):
+        raise ValueError('GEN_QE_ARRAY_SUBFILE: All elements must be QE Computations from the same Job and directory')
+
+    if scheduler == 'sge':
+        task_ids = range(1,len(computations)+1)
+        task_variable = 'SGE_TASK_ID'
+        log_suffix = '.$JOB_ID.$TASK_ID'
+        array_directive = f'#$ -t {task_ids[0]}-{task_ids[-1]}'
+    else:
+        task_ids = range(len(computations))
+        task_variable = 'SLURM_ARRAY_TASK_ID'
+        log_suffix = '_%A_%a'
+        array_directive = f'#SBATCH --array={task_ids[0]}-{task_ids[-1]}'
+
+    stdout_path = os.path.join(jobdir,job_name+log_suffix+'.stdout')
+    stderr_path = os.path.join(jobdir,job_name+log_suffix+'.stderr')
+    launch_command = _qe_launch_command(scheduler, launcher, exe, procs)
+
+    save_wf = getattr(job.job_data,'save_wf',False)
+    wf_prepare, wf_store = '', ''
+    if save_wf:
+        wf_prepare, wf_store = _gen_qe_wf_shell_blocks('"$wf_path"', '"$input_name"', '"${wf_path##*/}"', '"${wf_path%/*}"', debug=debug)
+        wf_prepare = f'if [[ "$reuse_wf" == 1 ]]; then\n{indent(wf_prepare.strip(),"    ")}\nfi'
+
+    if debug > 0: print(f'GEN_QE_ARRAY_SUBFILE: Writing {len(computations)} elements to {sub_path}')
+    with open(sub_path, 'w') as sub:
+        warning_signal = _write_qe_submission_header(sub, queue, job_name, stdout_path, stderr_path, procs, workdir=jobdir, debug=debug)
+        print(array_directive, file=sub)
+        print('\n# Select the QE input and output for this element', file=sub)
+        print(f'case "${{{task_variable}:-}}" in', file=sub)
+        for index, comp in zip(task_ids,computations):
+            selection = f'input_name={shlex.quote(comp.inp_name)}; output_name={shlex.quote(comp.out_name)}'
+            if save_wf: selection += f'; wf_path={shlex.quote(comp.wf_path)}; reuse_wf={int(_reuse_qe_wf(comp,save_wf))}'
+            print(f'    {index}) {selection} ;;', file=sub)
+        print('    *) echo "SCOPE: Missing or invalid job array index" >&2; exit 1 ;;', file=sub)
+        print('esac', file=sub)
+        print(f'echo "SCOPE: Array task ${task_variable} uses $input_name"', file=sub)
+        _write_qe_run(sub, queue, module, launch_command, '"$input_name"', '"$output_name"', wf_prepare, wf_store, warning_signal, atomic_output=True)
+    os.chmod(sub_path, 0o755)
+    return task_ids
+
+
+def _write_qe_submission_header(sub, queue, job_name, stdout_path, stderr_path, procs, workdir: str | None=None, debug: int=0) -> str:
+    """Writes the QE scheduler directives and returns the signal used for time-limit handling."""
+    import shlex
+    from scope.submission import gen_job_priority_directive, gen_sge_time_directives, gen_slurm_time_directives
+    scheduler = queue._environment.scheduler
+    if scheduler not in ['slurm','sge']: return 'USR1'
+
+    priority_directive = gen_job_priority_directive(queue._environment)
+    print("#!/bin/bash", file=sub)
+    if scheduler == 'slurm':
+        print(f"#SBATCH -J {job_name}", file=sub)
+        print(f"#SBATCH -e {shlex.quote(stderr_path)}", file=sub)
+        print(f"#SBATCH -o {shlex.quote(stdout_path)}", file=sub)
+        print(f"#SBATCH -p {queue.name}", file=sub)
+        if priority_directive: print(priority_directive, file=sub)
+        print("#SBATCH --nodes=1", file=sub)
+        print(f"#SBATCH --ntasks={procs}", file=sub)
+        print("#SBATCH --mem-per-cpu=1900MB", file=sub)
+        print(gen_slurm_time_directives(queue), file=sub)
+        if workdir: print(f"#SBATCH --chdir={shlex.quote(workdir)}", file=sub)
+        return 'USR1'
+
+    print("#$ -S /bin/bash", file=sub)
+    print(f"#$ -N {job_name}", file=sub)
+    print(f"#$ -o {shlex.quote(stdout_path)}", file=sub)
+    print(f"#$ -e {shlex.quote(stderr_path)}", file=sub)
+    print(f"#$ -q {queue.name}", file=sub)
+    if priority_directive: print(priority_directive, file=sub)
+    print(f"#$ -pe smp {procs}", file=sub)
+    print(f"#$ -wd {shlex.quote(workdir)}" if workdir else "#$ -cwd", file=sub)
+    time_directives, warning_signal = gen_sge_time_directives(queue, debug=max(debug-1,0))
+    print(time_directives, file=sub)
+    return warning_signal
+
+
+def _qe_launch_command(scheduler, launcher, exe, procs):
+    """Builds the pw.x launch command for the requested scheduler and processor count."""
+    import shlex
+
+    if launcher is None: launcher = 'srun' if scheduler == 'slurm' else 'mpirun'
     launcher_args = shlex.split(launcher)
     if not launcher_args: raise ValueError('GEN_QE_SUBFILE: Launcher cannot be empty')
     launcher_name = os.path.basename(launcher_args[0])
     if launcher_name == 'srun': launcher_args += ['-n', str(procs)]
     elif launcher_name in ['mpirun', 'mpiexec']: launcher_args += ['-np', str(procs)]
     launch_command = f'{shlex.join(launcher_args)} {shlex.quote(exe)}'
+    if scheduler == 'slurm' and procs >= 128: launch_command += ' -pd .true.'
+    return launch_command
 
-    if debug > 0: print(f"GEN_QE_SUBFILE: Creating submission file for {comp.name}")
-    if debug > 0: print(f"GEN_QE_SUBFILE: Using QE Module From Environment: '{module}'") 
-    if debug > 0: print(f"GEN_QE_SUBFILE: Requesting Cores={procs}")
-    version = str(version)
 
-    with open(comp.sub_path, 'w+') as sub:
-        if queue._environment.scheduler == 'slurm':
-            print(f"#!/bin/bash", file=sub)
-            print(f"#SBATCH -J {comp.name}", file=sub)
-            print(f"#SBATCH -e {stderr_path}", file=sub)
-            print(f"#SBATCH -o {stdout_path}", file=sub)
-            print(f"#SBATCH -p {queue.name}", file=sub)
-            if priority_directive: print(priority_directive, file=sub)
-            print(f"#SBATCH --nodes=1", file=sub)
-            print(f"#SBATCH --ntasks={procs}", file=sub)
-            print(f"#SBATCH --mem-per-cpu=1900MB", file=sub)
-            print(gen_slurm_time_directives(queue), file=sub)
+def _write_qe_run(sub, queue, module, launch_command, input_arg, output_arg, wf_prepare, wf_store, warning_signal, atomic_output: bool=False):
+    """Writes the QE run and scratch handling, using shell arguments for the input and output."""
+    from scope.submission import gen_run_block
 
-        elif queue._environment.scheduler == 'sge':
-            print(f"#!/bin/bash", file=sub)
-            print(f"#$ -S /bin/bash", file=sub)
-            print(f"#$ -N {comp.name}", file=sub)
-            print(f"#$ -o {stdout_path}", file=sub)
-            print(f"#$ -e {stderr_path}", file=sub)
-            print(f"#$ -q {queue.name}" , file=sub)
-            if priority_directive: print(priority_directive, file=sub)
-            print(f"#$ -pe smp {procs}", file=sub)
-            print(f"#$ -cwd", file=sub)
-            time_directives, warning_signal = gen_sge_time_directives(queue, debug=max(debug-1,0))
-            print(time_directives, file=sub)
+    # 1) Prepare an isolated directory inside the job scratch, for every QE run.
+    print('', file=sub)
+    print(f'module load {module}', file=sub)
+    print('set OMP_NUM_THREADS=1', file=sub)
+    print('ulimit -l unlimited', file=sub)
+    print('', file=sub)
+    print('# Prepare job scratch', file=sub)
+    print('JOBDIR=$PWD', file=sub)
+    print('SCRATCHDIR=$(mktemp -d "${TMPDIR:?}/scope.XXXXXX") || exit 1', file=sub)
+    print('cd "$SCRATCHDIR" || exit 1', file=sub)
+    print('echo "SCOPE: Running in $PWD"', file=sub)
+    print(f'cp "$JOBDIR"/{input_arg} .', file=sub)
 
-        # 1) Prepare an isolated directory inside the job scratch, for every QE run.
-        print('', file=sub)
-        print(f'module load {module}', file=sub)
-        print('set OMP_NUM_THREADS=1', file=sub)
-        print('ulimit -l unlimited', file=sub)
-        print('', file=sub)
-        print('# Prepare job scratch', file=sub)
-        print('JOBDIR=$PWD', file=sub)
-        print('SCRATCHDIR=$(mktemp -d "${TMPDIR:?}/scope.XXXXXX") || exit 1', file=sub)
-        print('cd "$SCRATCHDIR" || exit 1', file=sub)
-        print('echo "SCOPE: Running in $PWD"', file=sub)
-        print(f'cp "$JOBDIR"/{shlex.quote(comp.inp_name)} .', file=sub)
+    # 2) Reuse the keyword chain's wf for continuations or workflow-sharing Jobs.
+    if wf_prepare: print(wf_prepare, file=sub)
 
-        # 2) Reuse the keyword chain's wf for continuations or workflow-sharing Jobs.
-        if wf_prepare: print(wf_prepare, file=sub)
+    # 3) Run QE. Saved data will be copied even if QE does not converge.
+    print('', file=sub)
+    print('# Run QE', file=sub)
+    run_command = f'{launch_command} < {input_arg} > {output_arg}'
+    print(gen_run_block(run_command, warning_signal=warning_signal, notify_time=getattr(queue,'notify_time',None)), file=sub)
 
-        # 3) Run QE. Saved data will be copied even if QE does not converge.
-        print('', file=sub)
-        print('# Run QE', file=sub)
-        if queue._environment.scheduler == 'slurm' and procs >= 128: launch_command += ' -pd .true.'
-        run_command = f'{launch_command} < {shlex.quote(comp.inp_name)} > {shlex.quote(comp.out_name)}'
-        print(gen_run_block(run_command, warning_signal=warning_signal, notify_time=getattr(queue,'notify_time',None)), file=sub)
+    # 4) Preserve the wf. Stop only this copy block on failure, then return the output.
+    if wf_store: print(wf_store, file=sub)
 
-        # 4) Preserve the wf. Stop only this copy block on failure, then return the output.
-        if wf_store: print(wf_store, file=sub)
-
-        # 5) Return the text output even when preserving the wf failed.
-        print('', file=sub)
-        print('# Return the text output', file=sub)
-        print(f'if ! cp -pr {shlex.quote(comp.out_name)} "$JOBDIR"; then', file=sub)
-        print('    echo "SCOPE: Output copy failed; scratch retained: $SCRATCHDIR" >&2', file=sub)
-        print('    exit 1', file=sub)
-        print('fi', file=sub)
-        if wf_store:
-            print('''if [ "$wf_status" -ne 0 ]; then
+    # 5) Return the text output even when preserving the wf failed.
+    print('', file=sub)
+    print('# Return the text output', file=sub)
+    if atomic_output:
+        # A runner may register other elements while this output is being copied.
+        print('staged_output=$(mktemp "$JOBDIR/.scope-output.XXXXXX") || exit 1', file=sub)
+        print(f'if ! cp -p {output_arg} "$staged_output" || ! mv -f -- "$staged_output" "$JOBDIR"/{output_arg}; then', file=sub)
+        print('    rm -f -- "$staged_output"', file=sub)
+    else:
+        print(f'if ! cp -pr {output_arg} "$JOBDIR"; then', file=sub)
+    print('    echo "SCOPE: Output copy failed; scratch retained: $SCRATCHDIR" >&2', file=sub)
+    print('    exit 1', file=sub)
+    print('fi', file=sub)
+    if wf_store:
+        print('''if [ "$wf_status" -ne 0 ]; then
     echo "SCOPE: Wavefunction copy failed; scratch retained: $SCRATCHDIR" >&2
     exit "$wf_status"
 fi''', file=sub)
 
-        # 6) Remove only the isolated directory created for this computation.
-        print('''
+    # 6) Remove only the isolated directory created for this computation.
+    print('''
 # Remove computation scratch after copying results
 if cd "$JOBDIR" && rm -rf -- "$SCRATCHDIR"; then
     echo "SCOPE: Removed scratch: $SCRATCHDIR"
@@ -413,9 +500,7 @@ else
     echo "SCOPE: Scratch cleanup failed: $SCRATCHDIR" >&2
     exit 1
 fi''', file=sub)
-        print('\nexit "$run_status"', file=sub)
-
-        os.chmod(comp.sub_path, 0o777)
+    print('\nexit "$run_status"', file=sub)
 
 #####################
 ## Other Functions ##
@@ -430,15 +515,24 @@ def gen_qe_wf_blocks(comp: object, debug: int=0) -> tuple[str, str]:
     Pseudopotential copies named in the XML are omitted from persistent storage.
     """
     import shlex
-    import sys
     save_wf = getattr(comp._job.job_data, 'save_wf', False)
     if not save_wf: return '', ''
-    reuse_wf = save_wf == 'workflow' or comp.is_update or comp.step > 1 or comp.run_number > 1
 
-    wf_prepare = ''
-    if reuse_wf:
-        wf_prepare_code = f'import sys; from scope.software.quantum_espresso.qe_input import prepare_qe_wf; prepare_qe_wf(sys.argv[1], sys.argv[2], debug={max(debug - 1,0)})'
-        wf_prepare = f'\n# Prepare the saved wf; keep the atomic guess if unavailable\n{shlex.quote(sys.executable)} -c {shlex.quote(wf_prepare_code)} {shlex.quote(comp.wf_path)} {shlex.quote(comp.inp_name)}'
+    wf_prepare, wf_store = _gen_qe_wf_shell_blocks(shlex.quote(comp.wf_path), shlex.quote(comp.inp_name), shlex.quote(comp.wf_name), shlex.quote(os.path.dirname(comp.wf_path)), debug=debug)
+    return wf_prepare if _reuse_qe_wf(comp,save_wf) else '', wf_store
+
+
+def _reuse_qe_wf(comp, save_wf):
+    """Checks whether this run reuses a saved wavefunction when storage is enabled."""
+    return save_wf == 'workflow' or comp.is_update or comp.step > 1 or comp.run_number > 1
+
+
+def _gen_qe_wf_shell_blocks(wf_path, input_arg, wf_name, wf_dir, debug: int=0):
+    """Builds wavefunction preparation and storage with shell-quoted paths or variables."""
+    import shlex
+    import sys
+    wf_prepare_code = f'import sys; from scope.software.quantum_espresso.qe_input import prepare_qe_wf; prepare_qe_wf(sys.argv[1], sys.argv[2], debug={max(debug - 1,0)})'
+    wf_prepare = f'\n# Prepare the saved wf; keep the atomic guess if unavailable\n{shlex.quote(sys.executable)} -c {shlex.quote(wf_prepare_code)} {wf_path} {input_arg}'
 
     wf_check_code     = f'import sys; from scope.software.quantum_espresso.qe_input import check_qe_wf; sys.exit(not check_qe_wf(sys.argv[1], debug={max(debug - 1,0)}))'
     wf_check_command  = f'{shlex.quote(sys.executable)} -c {shlex.quote(wf_check_code)}'
@@ -446,8 +540,8 @@ def gen_qe_wf_blocks(comp: object, debug: int=0) -> tuple[str, str]:
     wf_remove_command = f'{shlex.quote(sys.executable)} -c {shlex.quote(wf_remove_code)}'
     wf_store = f'''
 # Save the wavefunction directory, replacing any previous saved copy
-WF_NAME={shlex.quote(comp.wf_name)}
-WF_DIR={shlex.quote(os.path.dirname(comp.wf_path))}
+WF_NAME={wf_name}
+WF_DIR={wf_dir}
 wf_status=0
 if [ -d "$SCRATCHDIR/$WF_NAME" ]; then
     (

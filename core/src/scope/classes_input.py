@@ -172,6 +172,7 @@ def check_environment_data(data: object, debug: int=0) -> None:
     Accepted values:
         - job_priority: 'normal' (scheduler default), 'low' or 'lowest'. Low and lowest request
           Slurm nice values of 50 and 100, or SGE priorities of -50 and -100, respectively.
+        - max_array_size: positive integer limiting the number of Computations per job array (default 100).
         - time_limit: any format accepted by parse_time(), with a minimum of one minute, or None to use the queue limit.
           Bare numbers are minutes. Examples include 30, '1w', '2d12h30m' and '90s'.
 
@@ -180,6 +181,10 @@ def check_environment_data(data: object, debug: int=0) -> None:
     priority = getattr(data,'job_priority','normal')
     if not isinstance(priority,str) or priority not in ['normal', 'low', 'lowest']:
         raise ValueError(f"CHECK_ENVIRONMENT_DATA: job_priority must be 'normal', 'low' or 'lowest', got {priority!r}")
+
+    array_size = getattr(data,'max_array_size',100)
+    if isinstance(array_size,bool) or not isinstance(array_size,(int,np.integer)) or array_size < 1:
+        raise ValueError(f'CHECK_ENVIRONMENT_DATA: max_array_size must be a positive integer, got {array_size!r}')
 
     value = getattr(data,'time_limit',None)
     if value is None:
@@ -222,7 +227,7 @@ def check_job_data(data: object, debug: int=0) -> None:
         - job: nonempty string.
         - istate: nonempty string.
         - fstate: nonempty string.
-        - recovery: nonempty string; strategy availability is checked by the software's recovery function.
+        - recovery: nonempty strategy name. QE in run_task_v2() accepts 'standard', 'solver_and_mixing', 'random_mixing' and 'random_all'.
         - save_wf: False, None, True, 'job' or 'workflow'; string aliases 'none', 'false' and 'true' are also accepted, ignoring case and surrounding spaces.
         - job_setup: 'regular', 'rep_opt', 'findiff' or 'find_minimum'.
         - max_steps: positive integer for 'rep_opt' or 'find_minimum'.
@@ -284,7 +289,10 @@ def check_qc_data(data: object, debug: int=0) -> None:
         - software: 'g16' (alias 'gaussian') or 'qe' (aliases 'quantum_espresso' and 'espresso').
         - comp_type (G16): 'scf', 'opt', 'freq', 'ts', 'td' or 'tda'.
         - comp_type (QE): 'scf', 'opt', 'relax', 'vc-relax' or 'freq'.
+        - verbosity (QE): 'low' (default) or 'high'. QE also accepts 'default' and 'minimal'
+          for low output and 'medium' and 'debug' for high output. SCF recovery inputs use high output.
         - cubeside (QE): finite positive number in Bohr. Required when generating an isolated molecule's input.
+        - diagonalization (QE): 'david' ('davidson'), 'cg', 'ppcg', 'paro', 'rmm-davidson' ('rmm' or 'rmm-diis'), or 'rmm-paro'.
         - opt_step_length (G16): positive integer for MaxStep, in units of 0.01 Bohr for Cartesian optimizations.
         - opt_maxstep (G16): positive integer for MaxCycles, the maximum number of geometry iterations per run.
 
@@ -299,16 +307,31 @@ def check_qc_data(data: object, debug: int=0) -> None:
     if comp_type not in available_types:
         raise ValueError(f"CHECK_QC_DATA: computation type {comp_type!r} is not implemented for {software}")
 
+    # G16-specific checks
     if software == 'g16':
         for setting in ['opt_step_length','opt_maxstep']:
             if not hasattr(data,setting): continue
             value = getattr(data,setting)
             if isinstance(value,bool) or not isinstance(value,(int,np.integer)) or value <= 0:
                 raise ValueError(f"CHECK_QC_DATA: {setting} must be a positive integer")
-    elif software == 'qe' and hasattr(data,'cubeside'):
-        side = data.cubeside
-        if isinstance(side,bool) or not isinstance(side,(int,float,np.integer,np.floating)) or not 0 < side <= sys.float_info.max:
-            raise ValueError("CHECK_QC_DATA: cubeside must be a finite positive number in Bohr")
+
+    # QE-specific checks
+    elif software == 'qe':
+        ## Verbosity
+        verbosity_levels = ('low','high','default','minimal','medium','debug')
+        verbosity        = getattr(data,'verbosity','low')
+        if not isinstance(verbosity,str) or verbosity.lower() not in verbosity_levels:
+            raise ValueError(f"CHECK_QC_DATA: verbosity must be one of {', '.join(verbosity_levels)}, got {verbosity!r}")
+        ## Cubeside 
+        if hasattr(data,'cubeside'):
+            side = data.cubeside
+            if isinstance(side,bool) or not isinstance(side,(int,float,np.integer,np.floating)) or not 0 < side <= sys.float_info.max:
+                raise ValueError("CHECK_QC_DATA: cubeside must be a finite positive number in Bohr")
+        ## Diagonalization Solvers
+        solvers = ('david','davidson','cg','ppcg','paro','rmm','rmm-diis','rmm-davidson','rmm-paro')
+        solver = getattr(data,'diagonalization','david')
+        if not isinstance(solver,str) or solver.lower() not in solvers:
+            raise ValueError(f"CHECK_QC_DATA: diagonalization must be one of {', '.join(solvers)}")
 
 #######################
 def fill_environment_data(data: object, debug: int=0):
@@ -322,6 +345,7 @@ def fill_environment_data(data: object, debug: int=0):
     if not hasattr(data,"requested_procs"):   data._add_attr("requested_procs",int(1)) 
     if not hasattr(data,"max_jobs"):          data._add_attr("max_jobs",int(100)) 
     if not hasattr(data,"max_procs"):         data._add_attr("max_procs",int(320)) 
+    if not hasattr(data,"max_array_size"):    data._add_attr("max_array_size",100)
     if not hasattr(data,"method"):            data._add_attr("method","weighted") 
     if not hasattr(data,"time_limit"):        data._add_attr("time_limit",None)
     if not hasattr(data,"job_priority"):      data._add_attr("job_priority","normal")
@@ -433,6 +457,7 @@ def fill_qc_data(data: object, debug: int=0):
 
         # Adds defaults
         if not hasattr(data,"version"):       data._add_attr("version", float(7.0))
+        if not hasattr(data,"verbosity"):     data._add_attr("verbosity", "low")
         if not hasattr(data,"pp_library"):    data._add_attr("pp_library", "vanderbilt")
         if not hasattr(data,"functional"):    data._add_attr("functional", "pbe")
         if not hasattr(data,"is_hubbard"):    data._add_attr("is_hubbard", False)
@@ -442,10 +467,11 @@ def fill_qc_data(data: object, debug: int=0):
             if data.is_hubbard:               data._add_attr("uterm", float(2.35)) ## Was 2.27 for some reason
             else:                             data._add_attr("uterm", None)
         if not hasattr(data,"print_forces"):  data._add_attr("print_forces", False)
-        if not hasattr(data,"mix_beta"):      data._add_attr("mix_beta", float(0.7)) 
-        if not hasattr(data,"mix_mode"):      data._add_attr("mix_mode", "plain")
-        if not hasattr(data,"mix_ndim"):      data._add_attr("mix_ndim", int(8))
-        if not hasattr(data,"elec_maxstep"):  data._add_attr("elec_maxstep", int(200)) 
+        if not hasattr(data,"mix_beta"):        data._add_attr("mix_beta", float(0.7))
+        if not hasattr(data,"mix_mode"):        data._add_attr("mix_mode", "plain")
+        if not hasattr(data,"mix_ndim"):        data._add_attr("mix_ndim", int(8))
+        if not hasattr(data,"diagonalization"): data._add_attr("diagonalization", "david")
+        if not hasattr(data,"elec_maxstep"):    data._add_attr("elec_maxstep", int(200))
         if not hasattr(data,"opt_maxstep"):   data._add_attr("opt_maxstep", int(100))
         if not hasattr(data,"pressure"):      data._add_attr("pressure", int(0))
         if not hasattr(data,"forc_conv"):     data._add_attr("forc_conv", float(1e-4))

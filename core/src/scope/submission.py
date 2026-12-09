@@ -1,4 +1,94 @@
-"""Builds scheduler directives and Bash commands for SCOPE submission files."""
+"""Builds submission scripts and handles job array queries and submissions."""
+
+
+def get_active_jobs(environment: object) -> dict[str, tuple[int,str,str | None]]:
+    """Returns active jobs by ID with their core count, name and available working directory.
+
+    Expands pending arrays to individual elements. Working directories are
+    available for Slurm. Raises RuntimeError if the queue cannot be checked.
+    """
+    from shlex import join
+    from scope.classes_environment import run_command
+
+    scheduler = environment.scheduler
+    if scheduler == 'slurm':
+        command = join(['squeue','--array','--noheader','--user',environment.user,'--states=PD,R,CF,CG,S,ST','--format=%i|%C|%j|%Z'])
+    elif scheduler == 'sge':
+        command = join(['qstat','-xml','-g','d','-u',environment.user,'-s','prs'])
+    else:
+        raise ValueError(f'Unsupported scheduler for an array queue check: {scheduler!r}')
+
+    result = run_command(command)
+    if not result.ok: raise RuntimeError(f'Unable to check the {scheduler} queue: {result.stderr}')
+    if scheduler == 'sge': return _read_sge_active_jobs(result.stdout)
+
+    jobs = {}
+    for line in result.stdout.splitlines():
+        fields = line.split('|',3)
+        if len(fields) != 4 or not fields[1].strip().isdigit():
+            raise RuntimeError(f'Unexpected Slurm queue entry: {line}')
+        job_id, cores, name, directory = (value.strip() for value in fields)
+        jobs[job_id] = (int(cores),name,directory)
+    return jobs
+
+
+def _read_sge_active_jobs(stdout: str) -> dict[str, tuple[int,str,str | None]]:
+    """Reads Grid Engine XML job summaries, expanding any grouped task ranges."""
+    import re
+    from xml.etree import ElementTree
+
+    try:
+        root = ElementTree.fromstring(stdout)
+    except ElementTree.ParseError as exc:
+        raise RuntimeError(f'Could not read the SGE queue: {exc}') from exc
+    if root.tag != 'job_info': raise RuntimeError(f'Unexpected SGE queue output: <{root.tag}>')
+
+    jobs = {}
+    for entry in root.iter('job_list'):
+        job_id = entry.findtext('JB_job_number','').strip()
+        name   = entry.findtext('JB_name','').strip()
+        slots  = entry.findtext('slots','').strip()
+        tasks  = entry.findtext('tasks','').strip()
+        if not job_id.isdigit() or not name or not slots.isdigit():
+            raise RuntimeError(f'Unexpected SGE queue entry for job {job_id!r}')
+        details = (int(slots),name,None)
+        if not tasks:
+            jobs[job_id] = details
+            continue
+
+        # Grid Engine can report one task, or ranges such as 1-13:2,20.
+        for task_range in tasks.split(','):
+            match = re.fullmatch(r'(\d+)(?:-(\d+)(?::(\d+))?)?',task_range.strip())
+            if match is None: raise RuntimeError(f'Unexpected SGE task range for job {job_id}: {tasks!r}')
+            first, last, stride = match.groups()
+            first, last, stride = int(first), int(last or first), int(stride or 1)
+            if not (1 <= first <= last and stride >= 1):
+                raise RuntimeError(f'Invalid SGE task range for job {job_id}: {tasks!r}')
+            for task_id in range(first,last+1,stride):
+                jobs[f'{job_id}.{task_id}'] = details
+    return jobs
+
+
+def submit_job_array(sub_path: str, environment: object) -> str:
+    """Submits an array script and returns its scheduler job ID.
+
+    Raises RuntimeError when the scheduler rejects the submission or returns no usable ID.
+    """
+    from shlex import join, split
+    from scope.classes_environment import run_command
+
+    scheduler = environment.scheduler
+    if scheduler == 'slurm':  id_option, suffix_separator = '--parsable', ';'
+    elif scheduler == 'sge':  id_option, suffix_separator = '-terse', '.'
+    else: raise ValueError(f'Unsupported scheduler for an array submission: {scheduler!r}')
+    if not hasattr(environment,'commands'): environment.set_commands()
+    command = split(environment.commands['submit'])
+    result = run_command(join([*command,id_option,sub_path]))
+    if not result.ok: raise RuntimeError(f'{scheduler} array submission failed for {sub_path}: {result.stderr}')
+    job_id = result.stdout.partition(suffix_separator)[0].strip()
+    if not job_id.isdigit():
+        raise RuntimeError(f'Could not identify the {scheduler} array submitted from {sub_path}: {result.stdout!r}')
+    return job_id
 
 
 def _wall_time_seconds(minutes: int | float | str | None) -> int | None:

@@ -162,14 +162,16 @@ class Branch(object):
     ### Registration ###
     ####################
     def register(self, debug: int=0):
-        """Registers pending Workflows and aggregates their completion and success status."""
+        """Refreshes pending Job and Workflow statuses and aggregates Branch completion and success."""
         previous_status = (self.isregistered, self.isgood, self.isfinished)
         if debug > 1: print("BRANCH.REGISTER: Registering Branch:", self.name)
         allgood     = True
         allfinished = True
         if len(self.workflows) > 0:
             for wrk in self.workflows:
-                if not wrk.isregistered:                 wrk.register(debug=debug)
+                # A saved Workflow can have a cached status while a child Job still needs evaluation.
+                if not wrk.isregistered or any(not job.isregistered for job in wrk.jobs):
+                    wrk.register(debug=debug)
                 if not wrk.isgood:                       allgood     = False
                 if not wrk.isfinished:                   allfinished = False
         else: 
@@ -269,6 +271,7 @@ class Workflow(object):
         if not exists:
             new_job = Job(job_data, _workflow=self)
             self.jobs.append(new_job)
+            self.isregistered = False
         return new_job 
 
     def remove_job(self, name=None, hierarchy=None):
@@ -387,6 +390,7 @@ class Job(object):
         type (str):                     Job type.
         hierarchy (int):                Execution order within the workflow.
         computations (list):            Computations created for the job.
+        isregistered (bool):            Whether the Job's aggregate status has been evaluated.
         requisites (list):              Jobs that must finish first.
         constrains (list):              Jobs that block this job.
 
@@ -963,11 +967,13 @@ class Job(object):
             new_comp.set_paths()
             update_fstate = True
             if qe_settings is not None:
+                new_comp.origin = 'qe_scf_recovery_legacy'
                 behavior, old_settings, new_settings = qe_settings
                 new_comp.qc_data._mod_attr("mix_beta",new_settings[0])
                 new_comp.qc_data._mod_attr("mix_mode",new_settings[1])
                 new_comp.qc_data._mod_attr("mix_ndim",new_settings[2])
                 new_comp.qc_data._mod_attr("elec_maxstep",new_settings[3])
+                new_comp.qc_data._mod_attr("verbosity","high")
                 if debug > 0:
                     print(f"JOB.SET_CONTINUATION_COMP: QE SCF behavior: {behavior}")
                     print(f"JOB.SET_CONTINUATION_COMP: mixing_beta: {old_settings[0]} -> {new_settings[0]}")
@@ -1009,10 +1015,11 @@ class Job(object):
 ### Registration ###
 ####################
     def register(self, debug: int=0):
-        """Registers Computations and commits Job completion and convergence status.
+        """Registers available Computation outputs and evaluates Job completion and convergence.
 
-        Changed status marks the System for saving and the parent Workflow for
-        aggregate registration. Repeated checks of unchanged status do neither.
+        Sets isregistered once the Job's status has been evaluated. An empty Job
+        then has isregistered=True, isgood=False and isfinished=False. A change
+        in status marks the System for saving and the parent Workflow for reevaluation.
         """
         previous_status = (self.isregistered, self.isgood, self.isfinished, getattr(self,'isconverged',None))
         if debug > 1: print("JOB.REGISTER: Registering Job:", self.name)
@@ -1109,6 +1116,7 @@ class Computation(object):
         step (int):                     Step number in the job setup.
         run_number (int):               Retry or update counter.
         origin (str | None):            Creation reason, such as 'g16_ts_recovery_standard'; None for ordinary Computations.
+        job_id (int | str | None):     Last scheduler ID, when recorded. Array elements use 'arrayID_index' on Slurm and 'arrayID.index' on SGE.
         wf_path (str | None):           Planned wf location when job_data.save_wf is enabled, otherwise None.
         energy (float | None):          Created by energy registration, in Hartree.
         forces (list | None):           Created by optimization registration, in the parser's units.
@@ -1117,6 +1125,7 @@ class Computation(object):
         set_name():                     Builds the computation name.
         set_paths():                    Builds input, output, and submission paths.
         check_files():                  Checks expected files on disk.
+        prepare_input():                Writes or reuses the computation input file.
         create_output():                Creates a parser object for the output.
         run():                          Generates inputs and optionally submits.
         register():                     Parses and registers output data.
@@ -1287,6 +1296,10 @@ class Computation(object):
         Uses new_qc_data and fills missing fields from old_qc_data. Keeps the
         assigned State names and any settings required by job_setup. When
         self.is_update is True, it also keeps the settings chosen for the retry.
+        For QE, SCF recoveries keep their verbosity and adaptive mixing also
+        keeps its electronic convergence threshold and BFGS tightening factor.
+        Run 1 of a new rep_opt step takes the incoming SCF settings, including
+        the eigensolver, mixing parameters, iteration limit and verbosity.
         """
         ## Updates qc_data
         self.qc_data          = new_qc_data
@@ -1308,7 +1321,12 @@ class Computation(object):
         # Restores stored recovery settings after merging the incoming QC settings.
         keep_settings = set()
         if self.is_update and self.software == 'qe':
-            keep_settings = {'mix_beta','mix_mode','mix_ndim','elec_maxstep'}
+            keep_settings = {'mix_beta','mix_mode','mix_ndim','elec_maxstep','diagonalization'}
+            origin = getattr(self,'origin',None) or ''
+            if origin.startswith('qe_scf_recovery_'):
+                keep_settings.add('verbosity')
+            if origin == 'qe_scf_recovery_adaptive_mixing':
+                keep_settings.update(['elec_conv','upscale'])
         elif self.software == 'g16':
             if self.is_update: keep_settings.add('fctype')
             if self.type == 'opt' and self._job.job_setup == 'find_minimum':
@@ -1317,6 +1335,8 @@ class Computation(object):
                 keep_settings.update(get_g16_minimum_search_settings(self.step))
         for setting in keep_settings:
             if hasattr(old_qc_data,setting): self.qc_data._mod_attr(setting,getattr(old_qc_data,setting))
+            # Older QE inputs always used Davidson diagonalization.
+            elif setting == 'diagonalization': self.qc_data._mod_attr(setting,'david')
 
         # If changes were made to qc_data, the parent System is marked for saving.
         if self.qc_data != old_qc_data: 
@@ -1463,9 +1483,29 @@ class Computation(object):
                     self.job_id = None
 
 ###########################################
+    def prepare_input(self, overwrite: bool=False, debug: int=0) -> str:
+        """Writes or reuses the input file and returns its path.
+
+        Uses the Computation's current QC settings and any resources already
+        assigned to it. Overwrites an existing input only when requested.
+        """
+        self.check_files()
+        if self.input_exists and not overwrite: return self.inp_path
+
+        if debug > 0: print('COMPUTATION.PREPARE_INPUT: Creating input file')
+        if self.software == 'g16':
+            from scope.software.gaussian.g16_input import gen_g16_input
+            gen_g16_input(self, debug=debug)
+        elif self.software == 'qe':
+            from scope.software.quantum_espresso.qe_input import gen_qe_input
+            gen_qe_input(self, debug=debug)
+        else:
+            raise ValueError(f'COMPUTATION.PREPARE_INPUT: Unsupported software {self.software!r}')
+        return self.inp_path
+
     def run(self, environment: object, options: object, debug: int=0) -> None:
-        from scope.software.quantum_espresso.qe_input    import gen_qe_input, gen_qe_subfile 
-        from scope.software.gaussian.g16_input           import gen_g16_input, gen_g16_subfile 
+        from scope.software.quantum_espresso.qe_input    import gen_qe_subfile
+        from scope.software.gaussian.g16_input           import gen_g16_subfile
 
         ## 0-Checks that Resources are available
         if options.want_submit: sent_procs, sent_jobs = environment.get_user_requested(debug=debug)
@@ -1488,11 +1528,7 @@ class Computation(object):
             ## 1.1-Adds Resources
             self.add_submission_init(nprocs=askprocs, queue=askqueue)
             ## 1.2-Creates Files
-            self.check_files()
-            if not self.input_exists or options.overwrite_inputs:
-                if debug > 0: print(f"COMPUTATION.RUN: Creating Input File")
-                if self.software == 'g16':  gen_g16_input(self, debug=debug)
-                elif self.software == 'qe': gen_qe_input(self, debug=debug)
+            self.prepare_input(overwrite=options.overwrite_inputs, debug=debug)
             if not self.subfile_exists or options.overwrite_inputs:
                 #if debug > 0: print(f"COMPUTATION.RUN: Creating Submission File")
                 if self.software == 'g16':  gen_g16_subfile(self, queue=askqueue, module=environment.g16_module, procs=askprocs, savechk=False, launcher=getattr(environment, 'g16_launcher', None), debug=debug)
@@ -1570,6 +1606,9 @@ class Computation(object):
             if self._job.job_setup == 'findiff': self._job._findiff_signature = None
             self.delete_lines()   ## Output lines are deleted to save disk
             self.delete_output()  ## Output Object too, since it also stores output lines
+        elif self.status == 'no_scf_convergence':
+            missing = "No complete optimization geometry" if self.type in opt_keywords else "No complete results"
+            print(f"COMP.REGISTER: {self.out_path} --> SCF did not converge. {missing} to register.")
         else: 
             print(f"COMP.REGISTER: Registration didn't work for: {self.out_path}")
 
