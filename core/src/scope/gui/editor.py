@@ -163,7 +163,7 @@ class InputEditor(QDialog):
                 except ValueError: pass                                    ## sections_to_form keeps such values in the free box
             w.currentIndexChanged.connect(self.refresh)
         else:
-            w = QLineEdit(raw); w.setPlaceholderText(f"SCOPE default: {o.shown}"); w.textChanged.connect(self.refresh)
+            w = QLineEdit(backend.time_text(raw) if o.kind == "time" else raw); w.setPlaceholderText(f"SCOPE default: {o.shown}"); w.textChanged.connect(self.refresh)
         return w
 
     def settings(self) -> dict:
@@ -172,6 +172,7 @@ class InputEditor(QDialog):
         out = {name: {} for name in backend.SECTIONS}
         for (name, key), w in self.options.items():
             raw = (w.currentData() or "") if isinstance(w, QComboBox) else w.text().strip()
+            if raw and backend.OPTION[(name, key)].kind == "time": raw = backend.time_file_value(raw)           ## 90 -> 90, 2h -> '2h'
             if raw: out[name][key] = raw
         return out
 
@@ -219,7 +220,6 @@ class InputEditor(QDialog):
             self.fstate.blockSignals(True); self.fstate.setText(job); self.fstate.blockSignals(False)       ## still SCOPE's default (the job name): follow the rename
         self.last_job = job
         istate, fstate = backend.suggest_states(self.job.text(), self.comp_type.currentText(), self.requisites.text(), self.reports, self.branch.text(), self.workflow.text())
-        if self.settings()["job_data"].get("job_setup") == "'findiff'" and fstate == istate: fstate = job or "job"     ## SCOPE needs a new state for finite differences
         for key, widget, value in (("istate", self.istate, istate), ("fstate", self.fstate, fstate)):
             if self.auto[key] and widget.text() != value: widget.blockSignals(True); widget.setText(value); widget.blockSignals(False)
         req = backend.split_names(self.requisites.text()); reads = self.istate.text().strip() or "initial"

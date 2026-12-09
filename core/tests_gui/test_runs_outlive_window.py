@@ -105,9 +105,9 @@ def test_closing_the_window_keeps_the_run_unless_told_to_stop(ready, monkeypatch
 # ---- runs on the cluster
 @pytest.fixture
 def slow_cluster(cluster, tmp_path):
-    """The stand-in cluster whose `scope` is a script: set_path answers at once, run waits until the test creates the file `go` next to the script (so timing never decides a test), at most 60 s."""
+    """The stand-in cluster whose `scope` is a script: set_path answers at once, run waits until the test creates the file `go` next to the script (so timing never decides a test), at most 5 minutes."""
     stub = tmp_path / "slow_scope"
-    stub.write_text('#!/bin/bash\nif [ "$1 $2" = "set_path --help" ]; then echo "  --from_env"; exit 0; fi\nif [ "$1" = set_path ]; then echo "set_path ok"; exit 0; fi\ni=0; while [ ! -f "$(dirname "$0")/go" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\necho "RUN DONE $*"\necho "MANUAL ATTENTION REQUIRED"\n'); stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    stub.write_text('#!/bin/bash\nif [ "$1 $2" = "set_path --help" ]; then echo "  --from_env"; exit 0; fi\nif [ "$1" = set_path ]; then echo "set_path ok"; exit 0; fi\ni=0; while [ ! -f "$(dirname "$0")/go" ] && [ $i -lt 3000 ]; do sleep 0.1; i=$((i+1)); done\necho "RUN DONE $*"\necho "MANUAL ATTENTION REQUIRED"\n'); stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
     return remote.Profile(**{**cluster.__dict__, "scope_bin": str(stub)})
 
 def test_parsers():
@@ -154,11 +154,13 @@ def test_cluster_page_finds_and_follows_a_run_started_earlier(slow_cluster, loca
     app = QApplication.instance() or QApplication([])
     p = slow_cluster
     monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Yes))
-    assert remote.run_script(p, remote.remote_dirs_script(p, "water")).ok
-    remote.run_script(p, remote.detached_run_script(p, "water", [p.remote_root + "/inputs/a.scope"]))        # started by a window that is gone
     env, info = local
     win = MainWindow(); win.session.set_environment(env, info); tab = win.remote_tab; tab.poll_ms = 100
     tab.name.setText("fake"); tab.host.setEditText(p.host); tab.scope_bin.setText(p.scope_bin); tab.root.setText(p.remote_root); tab.env_file.setText(p.remote_env); tab.refresh_systems(); tab.system.setCurrentText("water")
+    # Start the run only now, outside the page (as a window that is gone would have): building the window took up to 85 s in the
+    # full run, longer than the stand-in run used to live, and the page then found it already over.
+    assert remote.run_script(p, remote.remote_dirs_script(p, "water")).ok
+    remote.run_script(p, remote.detached_run_script(p, "water", [p.remote_root + "/inputs/a.scope"]))
     tab.watch_runs()
     t0 = time.time()
     while "Following the active run" not in tab.log.toPlainText() and time.time() - t0 < 60: app.processEvents(); time.sleep(0.03)

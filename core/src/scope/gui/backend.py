@@ -353,7 +353,7 @@ class Option:
         section (str):     Section of the input file ('environment', 'options', 'job_data' or 'qc_data').
         key (str):         Key written in the file.
         label (str):       Name shown in the form.
-        kind (str):        'bool', 'choice', 'int' or 'float'.
+        kind (str):        'bool', 'choice', 'int', 'float' or 'time' (a duration: bare minutes or SCOPE's time formats).
         default:           SCOPE's default value (classes_input.fill_*), used when the key is not written.
         shown (str):       How the default is shown ('queue maximum', 'off'…).
         help (str):        Tooltip: what the setting does.
@@ -380,9 +380,9 @@ QE_GEOMETRY = ("opt", "relax", "vc-relax")
 ## time limit (at most the queue's) and, through the user's allocation, max_jobs and max_procs. overwrite_outputs is left out: SCOPE
 ## reads it but nothing uses it.
 OPTIONS = (
-    Option("environment", "time_limit", "Time limit, minutes", "int", None, "the queue's maximum",
-           "Wall time asked to the scheduler for each job, in minutes. Empty: the maximum of the queue it is sent to. It cannot exceed that "
-           "maximum, which is set by the cluster."),
+    Option("environment", "time_limit", "Time limit", "time", None, "the queue's maximum",
+           "Wall time asked to the scheduler for each job: a bare number is minutes; 2h, 1d12h, 2d12h30m, 1w, 2-12:00 (days-hours:minutes) "
+           "and 12:00:00 also work. Empty: the maximum of the queue it is sent to. It cannot exceed that maximum, which is set by the cluster."),
     Option("environment", "max_jobs", "Max. jobs at once", "int", 100, "100",
            "SCOPE stops submitting while you have this many jobs queued or running on the cluster (all your jobs are counted, not only SCOPE's)."),
     Option("environment", "max_procs", "Max. processors at once", "int", 320, "320",
@@ -390,6 +390,9 @@ OPTIONS = (
     Option("environment", "method", "Queue choice", "choice", "weighted", "weighted",
            "How SCOPE picks among several queues: 'weighted' (free cores × priority / size), 'total' (most free cores) or 'ratio' (largest free "
            "fraction). It matters only when several queues are given.", ("weighted", "total", "ratio")),
+    Option("environment", "job_priority", "Job priority", "choice", "normal", "normal",
+           "'low' and 'lowest' let your other jobs start first: SCOPE asks Slurm for nice 50 or 100 (SGE: priority -50 or -100). 'normal': the "
+           "scheduler's default.", ("normal", "low", "lowest")),
 
     Option("options", "ignore_submitted", "Resubmit queued jobs", "bool", False, "False",
            "True: a job that is already queued or running is written and submitted again. False: SCOPE waits for it."),
@@ -398,7 +401,7 @@ OPTIONS = (
 
     Option("job_data", "job_setup", "Job setup", "choice", "regular", "regular",
            "'regular': one calculation per source. 'rep_opt': repeats the optimization until the energy stops changing. 'findiff': finite "
-           "differences (Quantum ESPRESSO 'scf' on a periodic source; the final state must differ from the initial one).", ("regular", "rep_opt", "findiff")),
+           "differences (Quantum ESPRESSO 'scf' on a periodic source).", ("regular", "rep_opt", "findiff")),
     Option("job_data", "max_steps", "Max. repetitions", "int", 5, "5", "rep_opt: most optimizations run one after the other.",
            when=lambda c: c["job_setup"] == "rep_opt"),
     Option("job_data", "energy_thres", "Energy threshold, Hartree", "float", 1e-5, "1e-5",
@@ -431,6 +434,10 @@ OPTIONS = (
            ("recalcfc", "calcfc", "calcall"), when=lambda c: _g16(c) and c["comp_type"] in ("opt", "ts")),
     Option("qc_data", "recalc_steps", "Recompute every N steps", "int", 30, "30", "recalcfc: steps between two Hessian calculations.",
            when=lambda c: _g16(c) and c["comp_type"] in ("opt", "ts") and c["fctype"] == "recalcfc"),
+    Option("qc_data", "opt_step_length", "Max. step length, 0.01 Bohr", "int", None, "Gaussian's own",
+           "MaxStep: the largest geometry step of the optimization, in units of 0.01 Bohr. Lower it when the optimization oscillates. "
+           "SCOPE sets 10 by itself from the third recovery attempt.",
+           when=lambda c: _g16(c) and c["comp_type"] in ("opt", "ts")),
     Option("qc_data", "td_type", "Excited states", "choice", "singlets", "singlets", "Spin of the excited states (ignored for open-shell species).",
            ("singlets", "triplets", "50-50"), when=lambda c: _g16(c) and c["comp_type"] in ("td", "tda")),
     Option("qc_data", "td_nstates", "Number of states", "int", 10, "10", "Excited states computed.", when=lambda c: _g16(c) and c["comp_type"] in ("td", "tda")),
@@ -450,7 +457,9 @@ OPTIONS = (
     Option("qc_data", "mix_ndim", "Mixing dimension", "int", 8, "8", "mixing_ndim.", when=_qe, detail=True),
     Option("qc_data", "forc_conv", "Force convergence, Ry/Bohr", "float", 1e-4, "1e-4", "forc_conv_thr of the optimization.",
            when=lambda c: _qe(c) and c["comp_type"] in QE_GEOMETRY),
-    Option("qc_data", "opt_maxstep", "Optimization max. steps", "int", 100, "100", "nstep of the optimization.", when=lambda c: _qe(c) and c["comp_type"] in QE_GEOMETRY),
+    Option("qc_data", "opt_maxstep", "Optimization max. steps", "int", 100, "100 for Quantum ESPRESSO; Gaussian's own (300 for ts)",
+           "Most geometry steps of one run: nstep for Quantum ESPRESSO, MaxCycles for Gaussian.",
+           when=lambda c: (_qe(c) and c["comp_type"] in QE_GEOMETRY) or (_g16(c) and c["comp_type"] in ("opt", "ts"))),
     Option("qc_data", "ion_dynamics", "Ion dynamics", "choice", "bfgs", "bfgs", "ion_dynamics.", ("bfgs", "damp"),
            when=lambda c: _qe(c) and c["comp_type"] in QE_GEOMETRY, detail=True),
     Option("qc_data", "bfgs_ndim", "BFGS history", "int", 1, "1", "bfgs_ndim.", when=lambda c: _qe(c) and c["comp_type"] in QE_GEOMETRY, detail=True),
@@ -471,6 +480,13 @@ def option_value(option: Option, raw: str):
     if option.kind == "int":
         if not re.fullmatch(r"[+-]?\d+", raw): raise ValueError(f"{option.label} ({option.key}): '{raw}' is not a whole number.")
         return int(raw)
+    if option.kind == "time":
+        from scope.parse_general import parse_time
+        text = time_text(raw)
+        try: minutes = parse_time(text, output_unit="minutes", input_unit="minutes")
+        except ValueError: raise ValueError(f"{option.label} ({option.key}): '{text}' is not a duration SCOPE reads (for instance 90, 2h, 1d12h, 2-12:00).") from None
+        if minutes < 1: raise ValueError(f"{option.label} ({option.key}): '{text}' is less than one minute.")
+        return int(minutes) if float(minutes).is_integer() else minutes
     if option.kind == "float":
         try: value = float(raw)
         except ValueError: raise ValueError(f"{option.label} ({option.key}): '{raw}' is not a number.") from None
@@ -483,6 +499,16 @@ def option_value(option: Option, raw: str):
     if not any(value is a if isinstance(a, bool) else value == a for a in accepted):
         raise ValueError(f"{option.label} ({option.key}): '{raw}' is not one of {', '.join(map(str, accepted))}.")
     return value
+
+def time_text(raw: str) -> str:
+    """A duration as the user types it: the value written in the file without its quotes ("'2h'" -> "2h")."""
+    raw = str(raw).strip()
+    return raw[1:-1].strip() if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"" else raw
+
+def time_file_value(text: str) -> str:
+    """How a duration is written in the file: bare minutes as a number, any other form quoted (SCOPE reads it with parse_time)."""
+    text = time_text(text)
+    return text if re.fullmatch(r"\d+(\.\d+)?", text) else py_value(text)
 
 def option_context(software: str, comp_type: str, settings: "dict | None") -> dict:
     """What the conditions of OPTIONS look at: software, computation type, and every option's value (SCOPE's default when not set or
@@ -513,7 +539,7 @@ def option_problems(software: str, comp_type: str, settings: "dict | None") -> l
         problems.append(f"Gaussian has no '{ctx['grimme_type']}' dispersion: use d2, d3 or d3bj.")
     if software == "g16" and comp_type == "opt" and ctx["loose_opt"] is True and ctx["tight_opt"] is True and given("loose_opt") and given("tight_opt"):
         problems.append("Loose and tight convergence are both on: SCOPE uses loose. Choose one.")
-    for key in ("time_limit", "max_jobs", "max_procs", "max_steps", "td_nstates", "recalc_steps", "elec_maxstep", "opt_maxstep", "mix_ndim", "bfgs_ndim"):
+    for key in ("time_limit", "max_jobs", "max_procs", "max_steps", "td_nstates", "recalc_steps", "elec_maxstep", "opt_maxstep", "opt_step_length", "mix_ndim", "bfgs_ndim"):
         if given(key) and isinstance(ctx[key], int) and ctx[key] <= 0 and applies(next(o for o in OPTIONS if o.key == key), ctx):
             problems.append(f"{next(o.label for o in OPTIONS if o.key == key)} ({key}) must be at least 1.")
     return problems
