@@ -78,9 +78,8 @@ def test_hint_follows_typing_and_save_gives_visible_feedback(cluster):
     assert "To complete the profile" in tab.hint.text() and "Profile name" in tab.hint.text()
     tab.name.setFocus(); QTest.keyClicks(tab.name, "mine"); tab.host.lineEdit().setFocus(); QTest.keyClicks(tab.host.lineEdit(), "login1")
     tab.scope_bin.setFocus(); QTest.keyClicks(tab.scope_bin, "~/miniconda3/envs/scope/bin/scope")
-    tab.root.setFocus(); QTest.keyClicks(tab.root, "~/scope_project")
-    assert "Environment file" in tab.hint.text() and "Project folder" not in tab.hint.text()
-    assert tab.env_file.placeholderText().startswith("~/scope_project/scope_env")
+    assert "Environment file" in tab.hint.text() and "Project folder" not in tab.hint.text() and not tab.root.isVisibleTo(tab)     # only the environment file is asked
+    assert "scope config" in tab.env_file.placeholderText()
     tab.env_file.setFocus(); QTest.keyClicks(tab.env_file, "~/scope_project/scope_env_c.npy")
     assert tab.hint.text().startswith("✓") and tab.save_profile() and "saved" in tab.status.text()
     # the line that tells the result is inside the visible window, not below it

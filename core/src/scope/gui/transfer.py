@@ -29,8 +29,8 @@ MAX_LIST = 50000
 
 LISTING_PY = r'''
 import json, os, sys
-root, system = os.environ["SCOPE_GUI_ROOT"], os.environ["SCOPE_GUI_SYSTEM"]
-comp = os.path.join(root, "Computations", system); out = {"exists": os.path.isdir(comp), "files": [], "truncated": False}
+system = os.environ["SCOPE_GUI_SYSTEM"]
+comp = os.path.join(os.environ["SCOPE_GUI_COMP"], system); out = {"exists": os.path.isdir(comp), "files": [], "truncated": False}
 for folder, dirs, files in os.walk(comp, followlinks=False):
     dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(folder, d)))
     for name in sorted(files):
@@ -39,7 +39,7 @@ for folder, dirs, files in os.walk(comp, followlinks=False):
         st = os.stat(path); out["files"].append([os.path.relpath(path, comp), st.st_size, int(st.st_mtime)])
         if len(out["files"]) >= int(os.environ["SCOPE_GUI_MAX"]): out["truncated"] = True; break
     if out["truncated"]: break
-npy = os.path.join(root, "Systems", system, system + ".npy")
+npy = os.path.join(os.environ["SCOPE_GUI_SYSD"], system, system + ".npy")
 out["system"] = [os.path.getsize(npy), int(os.path.getmtime(npy))] if os.path.isfile(npy) and not os.path.islink(npy) else None
 print("''' + MARKER + r'''" + json.dumps(out))
 '''
@@ -72,8 +72,9 @@ def safe_rel(rel: str) -> bool:
     return bool(rel) and not rel.startswith(("/", "~")) and ".." not in parts and "\n" not in rel and "\r" not in rel
 
 def listing_script(p: "remote.Profile", system: str) -> str:
-    """Bash for the cluster: lists <project>/Computations/<system>/ and the system file (read-only), with the Python of SCOPE."""
-    return "\n".join(["set -u", *remote.activation_lines(p), f"export SCOPE_GUI_ROOT={remote.shell_path(p.remote_root.rstrip('/'))} SCOPE_GUI_SYSTEM={shlex.quote(system)} SCOPE_GUI_MAX={MAX_LIST}",
+    """Bash for the cluster: lists <Computations>/<system>/ and the system file (read-only), with the Python of SCOPE. The folders are the cluster environment's (remote.cluster_dir)."""
+    return "\n".join(["set -u", *remote.activation_lines(p), f"export SCOPE_GUI_COMP={remote.shell_path(remote.cluster_dir(p, 'computations'))} SCOPE_GUI_SYSD={remote.shell_path(remote.cluster_dir(p, 'systems'))} "
+                      f"SCOPE_GUI_SYSTEM={shlex.quote(system)} SCOPE_GUI_MAX={MAX_LIST}",
                       f"SCOPE={remote.scope_program(p)}", 'PY="$(dirname "$(command -v "$SCOPE" 2>/dev/null || echo "$SCOPE")")/python"', '[ -x "$PY" ] || PY=python3',
                       "\"$PY\" - <<'SCOPE_GUI_PY'", LISTING_PY.strip(), "SCOPE_GUI_PY"]) + "\n"
 
@@ -129,13 +130,13 @@ def list_file(system: str, rels: list) -> str:
     return path
 
 def files_argv(p: "remote.Profile", info: "backend.EnvInfo", system: str, list_path: str, dry_run: bool=False) -> list:
-    """rsync arguments that copy the names in `list_path` from <project>/Computations/<system>/ into the local <Computations>/<system>/."""
-    src = f"{p.host}:{p.remote_root.rstrip('/')}/Computations/{system}/"; dst = os.path.join(info.computations_path, system) + "/"
+    """rsync arguments that copy the names in `list_path` from the cluster environment's <Computations>/<system>/ into the local <Computations>/<system>/."""
+    src = f"{p.host}:{remote.system_dir(p, 'computations', system)}/"; dst = os.path.join(info.computations_path, system) + "/"
     return [remote.rsync_exe(), "-a", "-z", "-i", "--partial", *(["-n"] if dry_run else []), f"--files-from={list_path}", "-e", remote.ssh_command_string(p), src, dst]
 
 def system_argv(p: "remote.Profile", info: "backend.EnvInfo", system: str) -> list:
     """rsync arguments that copy the cluster's system file next to the local one, as <system>.npy.incoming (it replaces the local file only once complete)."""
-    src = f"{p.host}:{p.remote_root.rstrip('/')}/Systems/{system}/{system}.npy"
+    src = f"{p.host}:{remote.system_dir(p, 'systems', system)}/{system}.npy"
     return [remote.rsync_exe(), "-a", "-z", "--partial", "-e", remote.ssh_command_string(p), src, incoming_path(info, system)]
 
 #########################
@@ -200,8 +201,8 @@ def upload_check(listing: dict, info: "backend.EnvInfo", system: str) -> UploadC
     return UploadCheck(newer, only_here)
 
 def upload_files_argv(p: "remote.Profile", info: "backend.EnvInfo", system: str, list_path: str, dry_run: bool=False) -> list:
-    """rsync arguments that copy the names in `list_path` from the local <Computations>/<system>/ to <project>/Computations/<system>/ (never deletes)."""
-    src = os.path.join(info.computations_path, system) + "/"; dst = f"{p.host}:{p.remote_root.rstrip('/')}/Computations/{system}/"
+    """rsync arguments that copy the names in `list_path` from the local <Computations>/<system>/ to the cluster environment's <Computations>/<system>/ (never deletes)."""
+    src = os.path.join(info.computations_path, system) + "/"; dst = f"{p.host}:{remote.system_dir(p, 'computations', system)}/"
     return [remote.rsync_exe(), "-a", "-z", "-i", "--partial", *(["-n"] if dry_run else []), f"--files-from={list_path}", "-e", remote.ssh_command_string(p), src, dst]
 
 def incoming_path(info: "backend.EnvInfo", system: str) -> str:
@@ -221,22 +222,22 @@ def run(argv: list, timeout: int=24 * 3600) -> "remote.Result":
     except OSError as exc: return remote.Result(-1, "", str(exc))
 
 def pull_files(p: "remote.Profile", info: "backend.EnvInfo", system: str, rels: list) -> "remote.Result":
-    """Copies rels from <project>/Computations/<system>/ into the local folder: rsync where it exists, a tar stream over ssh otherwise (Windows)."""
+    """Copies rels from the cluster environment's <Computations>/<system>/ into the local folder: rsync where it exists, a tar stream over ssh otherwise (Windows)."""
     local = os.path.join(info.computations_path, system); os.makedirs(local, exist_ok=True)
     if remote.have_rsync(): return run(files_argv(p, info, system, list_file(system, rels)))
-    return remote.tar_pull(p, f"{p.remote_root.rstrip('/')}/Computations/{system}", [r for r in rels if safe_rel(r)], local)
+    return remote.tar_pull(p, remote.system_dir(p, "computations", system), [r for r in rels if safe_rel(r)], local)
 
 def push_files(p: "remote.Profile", info: "backend.EnvInfo", system: str, rels: list) -> "remote.Result":
     """Copies rels from the local <Computations>/<system>/ to the cluster's: rsync where it exists, a tar stream over ssh otherwise (Windows)."""
     if remote.have_rsync(): return run(upload_files_argv(p, info, system, list_file(system, rels)))
-    return remote.tar_push(p, os.path.join(info.computations_path, system), [r for r in rels if safe_rel(r)], f"{p.remote_root.rstrip('/')}/Computations/{system}")
+    return remote.tar_push(p, os.path.join(info.computations_path, system), [r for r in rels if safe_rel(r)], remote.system_dir(p, "computations", system))
 
 def pull_system(p: "remote.Profile", info: "backend.EnvInfo", system: str) -> "remote.Result":
     """Copies the cluster's system file to <system>.npy.incoming next to the local one."""
     incoming = incoming_path(info, system); os.makedirs(os.path.dirname(incoming), exist_ok=True)
     if remote.have_rsync(): return run(system_argv(p, info, system), timeout=3600)
     folder = incoming + ".d"; shutil.rmtree(folder, ignore_errors=True)
-    res = remote.tar_pull(p, f"{p.remote_root.rstrip('/')}/Systems/{system}", [f"{system}.npy"], folder, timeout=3600)
+    res = remote.tar_pull(p, remote.system_dir(p, "systems", system), [f"{system}.npy"], folder, timeout=3600)
     if res.ok and os.path.isfile(os.path.join(folder, f"{system}.npy")): os.replace(os.path.join(folder, f"{system}.npy"), incoming)
     shutil.rmtree(folder, ignore_errors=True)
     return res

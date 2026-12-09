@@ -117,17 +117,98 @@ def qapp():
     from PySide6.QtWidgets import QApplication
     return QApplication.instance() or QApplication([])
 
-def test_systems_page_tree_and_source_panel(local, tmp_path):
+def test_systems_page_tree_and_the_item_window(local, tmp_path):
+    """Point 3: the tree has numbers for Charge and Spin, no 'What' column, and colours (system bold, source blue, state green).
+    Point 4: a double-click opens the item's window (SCOPE's __repr__, the structure, charge and spin with their buttons)."""
     app = qapp(); from scope.gui.window import MainWindow
+    from scope.gui import theme
     env, info = local
     systems.add_source_xyz(env, "water", xyz(tmp_path, "me.xyz", METHYL), "methyl")
     win = MainWindow(); win.session.set_environment(env, info); tab = win.sys_tab
+    assert [tab.tree.headerItem().text(i) for i in range(tab.tree.columnCount())] == ["System / Source / State", "Charge", "Spin (2S)", "Formula · used by / holds"]
     top = tab.tree.topLevelItem(0); top.setExpanded(True); app.processEvents()
     kids = [top.child(i).text(0) for i in range(top.childCount())]
     assert top.text(0) == "water" and kids == ["water", "methyl"] and top.child(0).child(0).text(0) == "initial"
-    tab.tree.setCurrentItem(top.child(1)); app.processEvents()
-    p = tab.panel
+    methyl = top.child(1); c = theme.colors()
+    assert (methyl.text(1), methyl.text(2)) == ("0", "0") and top.font(0).bold() and not tab.tree.expandsOnDoubleClick()
+    assert methyl.foreground(0).color().name() == c["accent"].lower() and methyl.child(0).foreground(0).color().name() == c["ok"].lower()
+    assert methyl.foreground(1).color().name() == c["err"].lower() and "cannot have" in methyl.toolTip(2)                       # 9 electrons and 2S = 0
+    assert top.child(0).foreground(1).color().name() == c["warn"].lower() and "Not confirmed" in top.child(0).toolTip(1)
+    d = tab.open_item(methyl); app.processEvents(); p = d.panel
+    assert d.parent() is tab and "methyl" in d.windowTitle() and d.text.toPlainText().strip() and d.structure.chooser.currentText().startswith("methyl")
     assert p.charge.isEnabled() and "import default" in p.origin.text() and "cannot have" in p.parity.text() and not p.save_btn.isEnabled()
     p.spin.setValue(1); assert p.save_btn.isEnabled(); p.save(); app.processEvents()
-    assert "Set or confirmed by you" in tab.panel.origin.text() and tab.panel.info.spin == 1
+    assert "Set or confirmed by you" in d.panel.origin.text() and d.panel.info.spin == 1                                     # the window read the system again
     assert systems.find_source(reload(env, "water"), "methyl").spin == 1
+    methyl = next(top.child(i) for i in range(top.childCount()) if top.child(i).text(0) == "methyl")
+    assert methyl.text(2) == "1" and methyl.foreground(1).color().name() != c["warn"].lower()                                  # the tree follows
+    d.close()
+    s = tab.open_item(methyl.child(0)); app.processEvents()
+    assert "initial" in s.windowTitle() and s.structure.chooser.currentText() == "methyl · initial" and s.panel is not None; s.close()
+
+def test_create_system_and_add_source_from_the_page(local, tmp_path, monkeypatch):
+    app = qapp(); from PySide6.QtWidgets import QInputDialog, QMessageBox, QFileDialog
+    from scope.gui.window import MainWindow
+    from scope.gui import systems_view
+    env, info = local
+    win = MainWindow(); win.session.set_environment(env, info); tab = win.sys_tab
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("pair", True)))
+    tab.create_system(); app.processEvents()
+    assert "pair" in [r.name for r in tab.rows] and tab.selected_system() == "pair" and systems.read_tree(results.system_file(env, "pair")).sources == []
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: shown.append(a[2]) or QMessageBox.Ok))
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: shown.append("WARN " + a[2]) or QMessageBox.Ok))
+    path = xyz(tmp_path, "geometry.txt", METHYL)                                                                               # any name: the format is the user's choice
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (path, "")))
+    def fill(dialog):
+        dialog.pick_file(); assert dialog.fmt() == "xyz" and dialog.name.text() == "geometry" and not dialog.cif.isEnabled()
+        dialog.name.setText("radical"); dialog.add(); return dialog.added != ""
+    monkeypatch.setattr(systems_view.AddSourceDialog, "exec", lambda self: fill(self))
+    tab.select_system("pair"); tab.add_source(); app.processEvents()
+    assert [s.name for s in systems.read_tree(results.system_file(env, "pair")).sources] == ["radical"] and any("Added 'radical'" in m for m in shown)
+    assert os.path.isfile(os.path.join(info.sources_path, "pair", "radical.xyz"))
+
+def test_rdkit_and_cell2mol_sources(local, tmp_path):
+    """Point 2 of the code owner: a source can be an XYZ, a cell2mol cell (with its .cif, as scope_sco needs) or an RDKit molecule."""
+    import pickle
+    env, info = local
+    systems.create_system(env, "mix")
+    rd = pytest.importorskip("rdkit.Chem"); from rdkit.Chem import AllChem
+    m = rd.AddHs(rd.MolFromSmiles("[CH2-]C")); AllChem.EmbedMolecule(m, randomSeed=1); pickle.dump(m, open(tmp_path / "anion.data", "wb"))
+    assert systems.add_source(env, "mix", "rdkit", str(tmp_path / "anion.data"), "anion") == "anion"
+    s = next(x for x in systems.read_tree(results.system_file(env, "mix")).sources if x.name == "anion")
+    assert (s.fmt, s.charge, s.natoms) == ("rdkit", -1, 7) and "RDKit" in systems.default_note(s.fmt) and os.path.isfile(os.path.join(info.sources_path, "mix", "anion.data"))
+    flat = rd.MolFromSmiles("CC"); AllChem.EmbedMolecule(flat, randomSeed=1); pickle.dump(flat, open(tmp_path / "flat.pkl", "wb"))
+    with pytest.raises(ValueError, match="implicit"): systems.add_source(env, "mix", "rdkit", str(tmp_path / "flat.pkl"), "flat")
+    with pytest.raises(ValueError, match="pickled RDKit"): systems.add_source(env, "mix", "rdkit", xyz(tmp_path, "w.xyz", WATER), "w")
+    with pytest.raises(ValueError, match="XYZ"): systems.add_source(env, "mix", "xyz", str(tmp_path / "flat.pkl"), "f2")
+    with pytest.raises(ValueError, match=".cif"): systems.add_source(env, "mix", "cell2mol", str(tmp_path / "flat.pkl"), "c")             # a cell2mol cell needs its .cif
+    gmol = os.path.join(os.environ.get("SCOPE_TUTORIALS", ""), "Data", "1-Tutorial_1", "Sources", "ABITEM", "Cell_ABITEM.gmol")
+    if not os.path.isfile(gmol): pytest.skip("set SCOPE_TUTORIALS to the Scope_Tutorials folder for the cell2mol part")
+    pytest.importorskip("cell2mol")
+    folder = tmp_path / "c2m"; folder.mkdir(); import shutil; shutil.copy(gmol, folder); (folder / "ABITEM.cif").write_text(CIF)
+    assert systems.matching_cif(str(folder / "Cell_ABITEM.gmol")) == str(folder / "ABITEM.cif")
+    assert systems.add_source(env, "mix", "cell2mol", str(folder / "Cell_ABITEM.gmol"), "abitem", cif=str(folder / "ABITEM.cif")) == "abitem"
+    cell = systems.find_source(reload(env, "mix"), "abitem")
+    assert cell.object_type == "cell" and cell.cif.path == os.path.join(info.sources_path, "mix", "abitem", "ABITEM.cif") and cell.gui_source_format == "cell2mol"
+    assert sorted(os.listdir(os.path.join(info.sources_path, "mix", "abitem"))) == ["ABITEM.cif", "Cell_ABITEM.gmol"]                  # the folder scope_sco reads
+
+CIF = """data_ABITEM
+_journal_year 2020
+_journal_name_full 'Test'
+_journal_volume 1
+_journal_page_first 1
+_publ_author_name
+"A. Author"
+_chemical_name_systematic
+;
+test
+;
+_diffrn_ambient_temperature 120
+_symmetry_space_group_name_H-M 'P -1'
+loop_
+_symmetry_equiv_pos_as_xyz
+1 x,y,z
+2 -x,-y,-z
+_cell_length_a 10.0
+"""

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 import os
+import numpy as np
 from scope.classes_state       import find_state
 from scope.classes_environment import set_user
+from scope.classes_input       import check_qc_data
+from scope.constants           import bohr2angs
 from scope.operations.dicts_and_lists import where_in_array
 from scope.other               import get_metal_idxs, get_metal_species
 from scope.elementdata         import ElementData 
@@ -10,27 +13,24 @@ QE_PP_RELEASES_URL = "https://github.com/QTC-IQAC/Scope/releases/tag/PP_Librarie
 
 #######################
 def gen_qe_input(comp: object, debug: int=0):
-    """
-    Generates a Quantum Espresso input file for a computation.
+    """Writes a Quantum ESPRESSO pw.x input file for an isolated molecule or a periodic cell.
+
+    Uses comp.qc_data to configure the electronic calculation and any ionic or
+    cell relaxation. Selects pseudopotentials and determines plane-wave cutoffs
+    using the requested pseudopotential library.
+
+    The State named by comp.qc_data.istate supplies the atomic coordinates in Å.
+    Each atom's element and its spin assignment in comp.source define its QE
+    species. Periodic cells use the State's lattice vectors. Isolated molecules
+    use a cubic box with edge length comp.qc_data.cubeside in Bohr.
 
     Parameters:
-        comp (object):    Computation object containing the QC settings, source, and file paths.
-        debug (int):      Verbosity level.
+        comp (Computation): Supplies the source, QC settings and destination comp.inp_path.
+        debug (int): Positive values print additional information about input generation.
 
     Returns:
-        None
-
-    The input starts from an atomic guess. Continuation batch scripts may switch
-    their scratch copy to file initialization after preparing a valid saved wf.
-    Optimization inputs include qc_data.bfgs_ndim in &ions (default 1, standard BFGS).
-    All inputs disable symmetry with nosym=.true. in &system.
-
-    Warning:
-        Atomic coordinates and labels are taken from the requested state
-        (`comp.qc_data.istate`) in State order. Spins come from comp.source. Reordered
-        States require uniform spins per element, or an explicit atom mapping when
-        chemically identical sites have different intended spins.
-    """ 
+        None. Creates or overwrites the file at comp.inp_path.
+    """
 
     ######################
     ### INITIAL CHECKS ###
@@ -86,6 +86,7 @@ def gen_qe_input(comp: object, debug: int=0):
     metal_indices            = get_metal_idxs(istate.labels)           ## Indices of metal atoms in the state
     metal_species            = get_metal_species(istate.labels)        ## 
     species                  = get_label_spin_pairs(comp.source)       ## Spin information is taken from the source
+    qe_labels                = get_qe_species_labels(species)
     nspecies                 = len(species)
 
     # Coordinates follow State order; intended spins must describe those same atoms.
@@ -100,8 +101,31 @@ def gen_qe_input(comp: object, debug: int=0):
             raise ValueError("GEN_QE_INPUT: Reordered State with mixed site spins requires an explicit atom mapping")
         spins = [next(iter(spins_by_label[label])) for label in istate.labels]
 
+    if system_type == "molecule":
+        ## Checks that the molecular box is large enough to contain the molecule
+        if not hasattr(comp.qc_data,'cubeside'):
+            raise ValueError("GEN_QE_INPUT: An isolated molecule requires cubeside in Bohr in qc_data")
+        check_qc_data(comp.qc_data)
+        coord = np.asarray(istate.coord, dtype=float)
+        if coord.shape != (len(istate.labels),3) or not coord.size or not np.isfinite(coord).all():
+            raise ValueError("GEN_QE_INPUT: The molecular State requires three finite Cartesian coordinates per atom")
+        side = comp.qc_data.cubeside * bohr2angs
+        span = np.ptp(coord, axis=0).max()
+        if side <= span:
+            raise ValueError(f"GEN_QE_INPUT: cubeside={comp.qc_data.cubeside} Bohr ({side:.3f} Å) must exceed the largest molecular span ({span:.3f} Å) for State {istate.name!r}. Allow additional space for vacuum.")
+        if debug > 0: print(f"GEN_QE_INPUT: box edge {side:.3f} Å, largest molecular span {span:.3f} Å, remaining gap {side-span:.3f} Å")
+
+    # Version 7.1 of QE introduced a new HUBBARD card, which is preferred over the old lda_plus_u keyword. 
+    # The new card allows for more flexibility and better control over the Hubbard U parameters. 
+    # Therefore, we check the version of QE being used and set a flag accordingly.
+    use_hubbard_card = False
+    if comp.qc_data.is_hubbard:
+        try: qe_version = tuple(int(part) for part in str(comp.qc_data.version).split('.'))
+        except ValueError: raise ValueError(f"GEN_QE_INPUT: Expected a numeric QE version such as 7.0, 7.3 or 7.3.1, got {comp.qc_data.version!r}") from None
+        use_hubbard_card = qe_version >= (7,1)
+
     if debug >= 0: 
-        print("GEN_QE_INPUT: Received cell with this data:")
+        print(f"GEN_QE_INPUT: Received {system_type} with this data:")
         print(f"    species:  {species}")
         print(f"    metal_species: {metal_species}")
         print(f"    metal_indices: {metal_indices}")
@@ -156,8 +180,6 @@ def gen_qe_input(comp: object, debug: int=0):
 
         ## For isolated molecules
         if system_type == "molecule": 
-            if not hasattr(comp.qc_data,"cubeside"): 
-                raise ValueError(f"GEN_QE_INPUT: For molecules, the 'cubeside' parameter must be set in the qc_data section of the input. It is missing.") 
             print(f"    ibrav=1, celldm(1)={comp.qc_data.cubeside}", file=inp)
 
         ## For Crystals
@@ -174,7 +196,7 @@ def gen_qe_input(comp: object, debug: int=0):
             if spec[1] != 0: print(f"    starting_magnetization({idx+1})={spec[1]}", file=inp)
 
         ## Hubbard: Here it is assumed that the Hubbard U term will apply to all metals
-        if comp.qc_data.is_hubbard and comp.qc_data.version <= 7.0:
+        if comp.qc_data.is_hubbard and not use_hubbard_card:
             print("    lda_plus_u=.true.,", file=inp)
             for idx, spec in enumerate(species):
                 if spec[0] in metal_species: print(f"    Hubbard_U({idx+1})={comp.qc_data.uterm}", file=inp)
@@ -251,9 +273,8 @@ def gen_qe_input(comp: object, debug: int=0):
         #// Atom Species ///
         #///////////////////
         print("ATOMIC_SPECIES", file=inp)
-        for idx, spec in enumerate(species):
-            if spec[1] != 0: label = f"{spec[0]}{spec[1]}"
-            else:            label = spec[0]
+        for spec in species:
+            label  = qe_labels[spec]
             weight = elemdatabase.elementweight[spec[0]]
             pp, cutoff_wfc, cutoff_rho = get_pp(spec[0], PP_path)
             print(f"{label} {weight:6.4f} {pp}", file=inp)
@@ -262,18 +283,22 @@ def gen_qe_input(comp: object, debug: int=0):
         #// Atom Coords, taken from istate, but spins taken from the source //
         #/////////////////////////////////////////////////////////////////////
         print("ATOMIC_POSITIONS angstrom", file=inp)
-        for label, coord, spin in zip(istate.labels, istate.coord, spins):
-            if spin != 0: label = f"{label}{spin}"
+        for element, coord, spin in zip(istate.labels, istate.coord, spins):
+            label = qe_labels[element,spin]
             print(f"{label:4}        {coord[0]:12.6f}   {coord[1]:12.6f}   {coord[2]:12.6f}", file=inp)
         print("K_POINTS gamma", file=inp)
 
         #//////////////////////////////////////////
         #// HUBBARD data for versions above 7.0 ///
         #//////////////////////////////////////////
-        if comp.qc_data.is_hubbard and comp.qc_data.version > 7.0:
+        if use_hubbard_card and metal_species:
             print("HUBBARD (atomic)", file=inp)
-            for idx, spec in enumerate(species):
-                if spec[1] != 0: print(f"U {spec[0]}-3d {comp.qc_data.uterm}", file=inp)
+            for element, spin in species:
+                if element not in metal_species: continue
+                # The valence d and f shells lie one and two shells below the period.
+                block = elemdatabase.elementblock[element]
+                shell = elemdatabase.elementperiod[element] - (1 if block == 'd' else 2)
+                print(f"U {qe_labels[element,spin]}-{shell}{block} {comp.qc_data.uterm}", file=inp)
 
 ###################################################
 def gen_qe_subfile(comp: object, queue: object, module: str, procs: int=1, exe: str="pw.x", version: float=7.0, launcher: str=None, debug: int=0):
@@ -293,7 +318,8 @@ def gen_qe_subfile(comp: object, queue: object, module: str, procs: int=1, exe: 
     SIGKILL cannot be handled.
     """
     import shlex
-    from scope.utils.core_tools import gen_run_block, gen_sge_time_directives, gen_slurm_time_directives
+    from scope.submission import gen_job_priority_directive, gen_run_block, gen_sge_time_directives, gen_slurm_time_directives
+    priority_directive = gen_job_priority_directive(queue._environment)
     warning_signal = 'USR1'
     wf_prepare, wf_store = gen_qe_wf_blocks(comp, debug=debug)
     stderr_path = shlex.quote(os.path.abspath(os.path.join(comp.path, comp.name+'.stderr')))
@@ -320,6 +346,7 @@ def gen_qe_subfile(comp: object, queue: object, module: str, procs: int=1, exe: 
             print(f"#SBATCH -e {stderr_path}", file=sub)
             print(f"#SBATCH -o {stdout_path}", file=sub)
             print(f"#SBATCH -p {queue.name}", file=sub)
+            if priority_directive: print(priority_directive, file=sub)
             print(f"#SBATCH --nodes=1", file=sub)
             print(f"#SBATCH --ntasks={procs}", file=sub)
             print(f"#SBATCH --mem-per-cpu=1900MB", file=sub)
@@ -332,6 +359,7 @@ def gen_qe_subfile(comp: object, queue: object, module: str, procs: int=1, exe: 
             print(f"#$ -o {stdout_path}", file=sub)
             print(f"#$ -e {stderr_path}", file=sub)
             print(f"#$ -q {queue.name}" , file=sub)
+            if priority_directive: print(priority_directive, file=sub)
             print(f"#$ -pe smp {procs}", file=sub)
             print(f"#$ -cwd", file=sub)
             time_directives, warning_signal = gen_sge_time_directives(queue, debug=max(debug-1,0))
@@ -594,6 +622,24 @@ def get_label_spin_pairs(source: object, debug: int=0):
         if tuple([at.label,at.spin]) not in pairs: pairs.append(tuple([at.label,at.spin]))
     if debug > 0: print(f"GET_LABEL_SPIN_PAIRS. Pairs of label-spin found: {pairs}")
     return pairs
+
+def get_qe_species_labels(species: list) -> dict:
+    """Assigns a QE atom label to each (element, spin) pair in the input.
+
+    Zero spin uses the element symbol. Positive single-digit spins keep their
+    usual suffix. Other spins use a free digit so labels fit QE's three
+    characters and can be used before the hyphen in a HUBBARD card.
+    """
+    labels = {(element,spin): f"{element}{int(spin)}" if spin else element for element,spin in species if spin in range(10)}
+    for element, spin in species:
+        if (element,spin) in labels: continue
+        for digit in "1234567890":
+            label = element + digit
+            if label not in labels.values():
+                labels[element,spin] = label
+                break
+        else: raise ValueError(f"GEN_QE_INPUT: No unused numeric species label for {element} with spin {spin}")
+    return labels
 
 ######
 def get_pp(elem: str, path: str):

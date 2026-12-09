@@ -147,7 +147,7 @@ class QE_output(object):
         self.uses_final_scf = False
 
         # 1) Locate the optional SCF calculation performed after cell optimization
-        linenum, found = search_string('Final scf calculation at the relaxed structure', self.lines, typ='last')
+        linenum, found = search_string('scf calculation at the relaxed structure', self.lines, typ='last')
         if not found:
             self.energy_forces_block = self.get_last_complete_block(debug=max(debug - 1,0))
             return self.energy_forces_block
@@ -170,10 +170,14 @@ class QE_output(object):
         if debug > 0: print(f"GET_LAST_COMPLETE_BLOCK: evaluating with comp_type={self.comp_type}")
         for idx in range(len(self.opt_blocks)-1,-1,-1):
             if not found:
-                init_line = self.opt_blocks[idx][0]+1
+                init_line = self.scf_blocks[idx][0]+1 if self.comp_type == 'scf' else self.opt_blocks[idx][0]+1
                 last_line = self.opt_blocks[idx][1]+1
                 if debug > 0: print(f"GET_LAST_COMPLETE_BLOCK: evaluating block {idx}. Between {init_line} and {last_line}")
                 block_lines = self.lines[init_line:last_line]
+                if self.comp_type == 'scf':
+                    # The next pw.x invocation may stop before its first electronic iteration.
+                    entry, found_entry = search_string('Program PWSCF', block_lines, typ='first')
+                    if found_entry: block_lines = block_lines[:entry]
                 scf_convergence      = parse_scf_status(block_lines)
                 coordinates          = parse_coord_status(block_lines)
                 time_limit           = parse_timelimit_status(block_lines)
@@ -184,7 +188,15 @@ class QE_output(object):
                 if good and time_limit:                                                                     good = False
                 if good and 'scf'  in self.requisites and (not scf_convergence or scf_convergence is None): good = False  
                 if good and 'opt'  in self.requisites and not coordinates:                                  good = False
-                if good: found = True; self.last_complete_block = block_lines 
+                if good:
+                    found = True
+                    self.last_complete_block = block_lines
+                    self.geometry_block = block_lines
+                    if self.comp_type == 'scf':
+                        # QE prints the sites and lattice in the header of each pw.x run.
+                        end = self.scf_blocks[idx][0]
+                        start, found_start = search_string('Program PWSCF', self.lines[:end], typ='last')
+                        self.geometry_block = self.lines[start:end] if found_start else self.lines[:end]
  
                 # OLD WAY
 #                if 'scf' in self.comp_type:
@@ -198,24 +210,20 @@ class QE_output(object):
         if not found: 
             if debug > 0: print("GET_LAST_COMPLETE_BLOCK: No complete block was found")
             self.last_complete_block = None
+            self.geometry_block = None
         return self.last_complete_block
             
     def get_scf_blocks(self, debug: int=0):
         start_SCF, found1  = parse_start_scf(self.lines)
         end_SCF, found2    = parse_end_scf(self.lines)
-        last_start = 0
-        last_end   = 0
-        self.scf_blocks = []        
-        ## Finds Blocks
-        for s in start_SCF:
-            found_end = False
-            for e in end_SCF:
-                if s > last_end and e > last_start and e > s: 
-                    found_end = True; last_start = s; last_end = e; self.scf_blocks.append([s,e])
-            if not found_end:
-                if s == start_SCF[-1]: 
-                    if debug > 0: print(f"SCF step starting at line {s} is not finished")
-                    self.scf_blocks.append([s,len(self.lines)])                    
+        self.scf_blocks = []
+        for start, stop in zip(start_SCF, start_SCF[1:]+[len(self.lines)]):
+            # A restarted SCF can print a second start before the first one finishes.
+            end = next((line for line in end_SCF if start < line < stop), None)
+            if end is not None: self.scf_blocks.append([start,end])
+            elif stop == len(self.lines):
+                if debug > 0: print(f"SCF step starting at line {start} is not finished")
+                self.scf_blocks.append([start,stop])
         return self.scf_blocks
     
     def get_opt_blocks(self, debug: int=0):
@@ -297,9 +305,9 @@ class QE_output(object):
             return self.last_labels, self.last_coords
 
     def get_geometry_last_complete_block(self, debug: int=0):
-        if not hasattr(self,"last_complete_block"): self.get_last_complete_block()
-        if self.last_complete_block is None: return None, None
-        tmp1, tmp2 = parse_geometry_from_step(self.last_complete_block)
+        if not hasattr(self,"geometry_block"): self.get_last_complete_block()
+        if self.geometry_block is None: return None, None
+        tmp1, tmp2 = parse_geometry_from_step(self.geometry_block, debug=debug)
         if tmp1 is not None and tmp2 is not None:
             self.last_labels = tmp1
             self.last_coords = tmp2
@@ -381,21 +389,17 @@ class QE_output(object):
             return self.last_cellvec, self.last_celldim, self.last_cellparam
 
     def get_cell_vectors_last_complete_block(self, debug: int=0):
-        if not hasattr(self,"last_complete_block"): self.get_last_complete_block()
-        if self.last_complete_block is None: return None, None, None
-        tmp1, tmp2, tmp3 = parse_cell_vectors(self.last_complete_block)
-        if tmp1 is None:
-            tmp1, tmp3 = parse_cell_parameters(self.last_complete_block)
-            tmp2 = None # I'm not sure I can get celldim from cellparameters
-        if tmp1 is not None:
-            self.last_cellvec = tmp1 
-            self.last_celldim = tmp2 
-            self.last_cellparam = tmp3 
-        else:
-            if debug > 0: print("get_cell_vectors_last_complete_block: cell vector is None")
-            self.last_cellvec = None
-            self.last_celldim = None
-            self.last_cellparam = None
+        if not hasattr(self,"geometry_block"): self.get_last_complete_block()
+        if self.geometry_block is None: return None, None, None
+        # The ionic cell card gives more digits than the crystal axes. Any accompanying
+        # celldm values for that cell are printed in the summary following the card.
+        card, found = search_string('CELL_PARAMETERS (angstrom)', self.geometry_block, typ='last')
+        lines = self.geometry_block[card:] if found else self.geometry_block
+        self.last_cellvec, self.last_celldim, self.last_cellparam = parse_cell_vectors(lines)
+        if found:
+            cell, params = parse_cell_parameters(lines)
+            if cell is not None: self.last_cellvec, self.last_cellparam = cell, params
+        if debug > 0 and self.last_cellvec is None: print("get_cell_vectors_last_complete_block: cell vector is None")
         return self.last_cellvec, self.last_celldim, self.last_cellparam
 
 ##############

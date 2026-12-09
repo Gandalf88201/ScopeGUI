@@ -42,6 +42,12 @@ def cluster(tmp_path):
     env, info = backend.create_environment("cl", str(root / "Sources"), str(root / "Systems"), str(root / "Computations"), str(root))
     return remote.Profile("fake", "fakehost", scope_link(str(tmp_path / "bin")), "", str(root), info.filepath)
 
+def folders_for(p) -> dict:
+    """What a Test connection of the stand-in cluster remembers (RemoteTab.folders): its environment's three folders. For tests that
+    drive Upload, Run or Download without running the test first."""
+    root = p.remote_root.rstrip("/")
+    return {"env": p.remote_env, "sources": root + "/Sources", "systems": root + "/Systems", "computations": root + "/Computations"}
+
 @pytest.fixture
 def local(tmp_path):
     env, info = backend.create_environment("loc", str(tmp_path / "L" / "Sources"), str(tmp_path / "L" / "Systems"), str(tmp_path / "L" / "Computations"), str(tmp_path / "L"))
@@ -55,10 +61,11 @@ def test_profile_validation():
     assert remote.validate_profile(remote.Profile("c 1", "h", "/s", "", "/p", "/e"))                       # name with a space
     assert remote.validate_profile(remote.Profile("c", "-oProxyCommand=x", "/s", "", "/p", "/e"))           # option injection through the host
     assert remote.validate_profile(remote.Profile("c", "h", "relative/scope", "", "/p", "/e"))
-    assert remote.validate_profile(remote.Profile("c", "h", "/s", "", "$HOME/p", "/e"))                    # variables are not expanded
+    assert remote.validate_profile(remote.Profile("c", "h", "/s", "", "", "$HOME/e.npy"))                  # variables are not expanded
+    assert remote.validate_profile(remote.Profile("c", "h", "/s", "", "", "/e")) == []                     # the project folder (legacy) is not asked
     assert remote.validate_profile(remote.Profile("c", "h", "~/bin/scope", "", "~/proj", "~/proj/scope_env_c.npy")) == []   # ~/ is fine
     assert remote.validate_profile(remote.Profile("c", "h", "", "", "/p", "/e"))                           # neither scope path nor activation
-    assert remote.validate_profile(remote.Profile("c", "h", "/s", "", "/my project", "/e"))                # space in a path
+    assert remote.validate_profile(remote.Profile("c", "h", "/s", "", "", "/my project/e.npy"))                # space in a path
 
 def test_profiles_are_saved_and_deleted():
     p = remote.Profile("c1", "h", "/s", "", "/p", "/e"); remote.save_profile(p)
@@ -82,7 +89,7 @@ def test_probe_through_fake_ssh(cluster):
     by = {c.name: c for c in checks}
     assert by["SSH connection and login shell"].status == "ok"
     assert by["SCOPE on the cluster"].status == "ok" and by["Cluster environment file"].status == "ok"
-    assert by["Folder layout"].status == "ok" and by["Project folder"].status == "ok"
+    assert by["Environment folders"].status == "ok" and by["Run files"].status == "ok"
     assert by["Scheduler"].status == "warn"                                   # the stand-in cluster environment is a local one
     assert not any(c.status == "fail" for c in checks)
 
@@ -94,10 +101,10 @@ def test_probe_reports_missing_scope_and_env(cluster):
     by = {c.name: c for c in remote.evaluate_probe(gone, remote.run_script(gone, remote.probe_script(gone)))}
     assert by["Cluster environment file"].status == "fail"
 
-def test_probe_flags_a_different_folder_layout(cluster, tmp_path):
+def test_environment_folders_need_not_be_inside_the_project_folder(cluster, tmp_path):
     other = remote.Profile(**{**cluster.__dict__, "remote_root": str(tmp_path)})           # project folder that is not the parent of the environment's folders
     by = {c.name: c for c in remote.evaluate_probe(other, remote.run_script(other, remote.probe_script(other)))}
-    assert by["Folder layout"].status == "fail" and "systems" in by["Folder layout"].detail     # every run would stop in scope set_path (reported)
+    assert "Folder layout" not in by and by["Environment folders"].status == "ok"             # the environment file decides (set_path --from_env follows it)
 
 def test_connection_failure_gives_a_hint(cluster, monkeypatch):
     monkeypatch.setenv("FAKE_SSH_FAIL", "1")
@@ -156,15 +163,15 @@ def test_paths_with_tilde_work_end_to_end(tmp_path, monkeypatch):
     p = remote.Profile("t", "fakehost", os.path.join(os.path.dirname(sys.executable), "scope"), "", "~/cproj", "~/cproj/" + os.path.basename(info.filepath))
     assert remote.shell_path("~/cproj") == '"$HOME"/cproj' and remote.shell_path("~") == '"$HOME"' and remote.shell_path("/a b") == "'/a b'"
     by = {c.name: c for c in remote.evaluate_probe(p, remote.run_script(p, remote.probe_script(p)))}
-    assert by["Project folder"].status == "ok" and by["Cluster environment file"].status == "ok" and by["Folder layout"].status == "ok"
+    assert by["Run files"].status == "ok" and by["Cluster environment file"].status == "ok" and by["Environment folders"].status == "ok"
     assert remote.run_script(p, remote.remote_dirs_script(p, "water")).ok and os.path.isdir(home / "cproj" / "Systems" / "water")
     assert remote.expand_home("~/x", "/h/u") == "/h/u/x" and remote.expand_home("/abs", "/h/u") == "/abs"
 
 def test_field_problems_name_each_field():
     p = remote.field_problems(remote.Profile("", "", "", "", "", ""))
-    assert set(p) == {"name", "host", "scope_bin", "root", "env"}
+    assert set(p) == {"name", "host", "scope_bin", "env"}
     assert remote.field_problems(remote.Profile("c", "h", "/s", "", "~/p", "~/p/e.npy")) == {}
-    assert "root" in remote.field_problems(remote.Profile("c", "h", "/s", "", "my folder", "/e"))
+    assert "env" in remote.field_problems(remote.Profile("c", "h", "/s", "", "", "my folder/e.npy"))
 
 # ---- the three lights
 def info_with(**software):

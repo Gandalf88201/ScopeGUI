@@ -1,10 +1,12 @@
-"""Systems page: the System → Source → State tree, importing .xyz files as new systems or as sources of an existing one, and the
-charge and spin of each source (totals, per atom, connectivity). The logic is in scope.gui.systems; this module only shows it."""
+"""Systems page: the System → Source → State tree, Create System and Add Source (XYZ, cell2mol cell with its .cif, RDKit molecule), and a
+window per item (double-click) with SCOPE's description, the structure and the charge and spin of a source (totals, per atom,
+connectivity). The logic is in scope.gui.systems; this module only shows it."""
 import os
 from PySide6.QtCore    import Qt
-from PySide6.QtGui     import QBrush, QColor
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMenu, QMessageBox,
-                               QPushButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtGui     import QBrush, QColor, QFont
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QComboBox, QDialog, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+                               QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from scope.gui import backend, systems, theme
 from scope.gui.theme import set_kind
 
@@ -77,8 +79,8 @@ class AdjacencyDialog(QDialog):
 
 class SourcePanel(QGroupBox):
     """Charge and spin of the selected source: the totals SCOPE will use, where they come from, and buttons to change them."""
-    def __init__(self, tab: "SystemsTab"):
-        super().__init__("Source"); self.tab, self.system, self.source, self.info = tab, "", None, None
+    def __init__(self, tab: "SystemsTab", on_saved=None):
+        super().__init__("Charge and spin"); self.tab, self.system, self.source, self.info, self.on_saved = tab, "", None, None, on_saved
         self.head = QLabel("Select a source in the tree to see and set its charge and spin."); self.head.setWordWrap(True)
         self.charge, self.spin = QSpinBox(), QSpinBox(); self.charge.setRange(-30, 30); self.spin.setRange(0, 30)
         for box in (self.charge, self.spin): box.setMinimumWidth(90); box.setMinimumHeight(28)
@@ -110,7 +112,7 @@ class SourcePanel(QGroupBox):
         for w in (self.charge, self.spin, self.save_btn, self.confirm_btn, self.atoms_btn, self.adj_btn): w.setEnabled(True)
         for w, v in ((self.charge, info.charge or 0), (self.spin, info.spin or 0)): w.blockSignals(True); w.setValue(int(v)); w.blockSignals(False)
         if info.origin == "user": self.origin.setText("Set or confirmed by you."); set_kind(self.origin, "ok")
-        else: self.origin.setText("SCOPE's import default: every atom has charge 0 and spin 0, because an .xyz file has neither. Check these values before running: SCOPE will use them for every calculation of this source."); set_kind(self.origin, "warn")
+        else: self.origin.setText(systems.default_note(info.fmt) + " Check these values before running: SCOPE will use them for every calculation of this source."); set_kind(self.origin, "warn")
         self.where.setText(("Used by branches: " + ", ".join(info.branches) + ". " if info.branches else "No branch uses this source yet. ") + systems.CLUSTER_NOTE)
         self.confirm_btn.setVisible(info.origin != "user"); self.check()
 
@@ -127,46 +129,172 @@ class SourcePanel(QGroupBox):
     def save(self) -> None:
         try: systems.set_charge_spin(self.tab.session.env, self.system, self.info.name, charge=self.charge.value(), spin=self.spin.value(), env_path=self.tab.session.info.filepath)
         except Exception as exc: QMessageBox.warning(self, "Not saved", str(exc)); return
-        self.tab.reload_source(self.system, self.info.name)
+        self.changed()
 
     def confirm(self) -> None:
         try: systems.confirm_defaults(self.tab.session.env, self.system, self.info.name, env_path=self.tab.session.info.filepath)
         except Exception as exc: QMessageBox.warning(self, "Not saved", str(exc)); return
+        self.changed()
+
+    def changed(self) -> None:
+        """After a saved change: the tree shows the new values, and the window that holds this panel reads the system again."""
         self.tab.reload_source(self.system, self.info.name)
+        if self.on_saved: self.on_saved()
 
     def open_atoms(self) -> None:
         why = systems.edit_blocked(self.tab.session.info.filepath if self.tab.session.info else "", self.system)
         if why: QMessageBox.information(self, "Not now", why); return
-        if AtomsDialog(self, self.tab.session, self.system, self.source).exec(): self.tab.reload_source(self.system, self.info.name)
+        if AtomsDialog(self, self.tab.session, self.system, self.source).exec(): self.changed()
 
     def open_adjacency(self) -> None:
         AdjacencyDialog(self, self.source).exec()
 
+class AddSourceDialog(QDialog):
+    """Add Source: a file added to a system as a new Source, in the format the user says (XYZ, a cell2mol cell with its .cif, or an RDKit
+    molecule). Any file name is accepted: the format is the user's choice, and the file is checked by reading it. The dialog stays open
+    when the file cannot be added, with the reason."""
+    def __init__(self, tab: "SystemsTab", names: list, current: str):
+        super().__init__(tab); self.tab, self.added = tab, ""; self.setWindowTitle("Add Source"); theme.fit(self, 680, 420)
+        self.system = QComboBox(); self.system.addItems(names)
+        if current in names: self.system.setCurrentText(current)
+        self.group = QButtonGroup(self); box = QVBoxLayout()
+        for i, (key, label) in enumerate(systems.FORMATS):
+            b = QRadioButton(label); b.setProperty("fmt", key); self.group.addButton(b, i); box.addWidget(b)
+        self.group.button(0).setChecked(True)
+        self.file, self.cif, self.name = QLineEdit(), QLineEdit(), QLineEdit()
+        self.file.setPlaceholderText("the file to add (any name)"); self.cif.setPlaceholderText("the .cif of the same crystal (scope_sco needs both)")
+        self.name.setPlaceholderText("letters, digits, '_', '-' or '.'")
+        browse, browse_cif = QPushButton("Browse…"), QPushButton("Browse…"); self.browse_cif = browse_cif
+        browse.clicked.connect(self.pick_file); browse_cif.clicked.connect(self.pick_cif)
+        frow, crow = QHBoxLayout(), QHBoxLayout(); frow.addWidget(self.file, 1); frow.addWidget(browse); crow.addWidget(self.cif, 1); crow.addWidget(browse_cif)
+        form = QFormLayout(); form.addRow("System", self.system); form.addRow("Format", box); form.addRow("File", frow); form.addRow(".cif", crow); form.addRow("Source name", self.name)
+        self.note = QLabel(); self.note.setWordWrap(True); self.note.setObjectName("pagesub")
+        ok, cancel = QPushButton("Add"), QPushButton("Cancel"); ok.setProperty("primary", True); ok.clicked.connect(self.add); cancel.clicked.connect(self.reject)
+        row = QHBoxLayout(); row.addStretch(1); row.addWidget(cancel); row.addWidget(ok)
+        lay = QVBoxLayout(self); lay.addLayout(form); lay.addWidget(self.note); lay.addStretch(1); lay.addLayout(row)
+        self.group.buttonToggled.connect(lambda *_: self.update_format()); self.update_format()
+
+    def fmt(self) -> str:
+        return self.group.checkedButton().property("fmt")
+
+    def update_format(self) -> None:
+        c2m = self.fmt() == "cell2mol"; self.cif.setEnabled(c2m); self.browse_cif.setEnabled(c2m)
+        self.note.setText({"xyz": "A text file: the number of atoms, a comment line, then one 'Element x y z' line per atom. Charge and spin start at 0: check them afterwards.",
+                           "cell2mol": "A cell2mol cell (.gmol, a pickled Cell) and its .cif: both are copied to the system's Sources folder, in a folder of their own, as scope_sco reads them.",
+                           "rdkit": "A pickled RDKit Mol with 3D coordinates and explicit hydrogens. The atoms' formal charges and radical electrons become their charge and spin."}[self.fmt()]
+                          + "\n\nOnly open files you made or trust: a pickled file can run code when it is read.")
+
+    def pick_file(self) -> None:
+        start = os.path.dirname(self.file.text()) or (self.tab.session.info.sources_path if self.tab.session.info else "")
+        path, _ = QFileDialog.getOpenFileName(self, "File to add as a source", start, "All files (*)")
+        if not path: return
+        self.file.setText(path)
+        guess = systems.guess_format(path)
+        for b in self.group.buttons():
+            if b.property("fmt") == guess and not self.group.checkedButton() is b and guess != "xyz": b.setChecked(True)
+        if not self.name.text().strip(): self.name.setText(systems.default_name(path).replace("cell_", "", 1) if guess == "cell2mol" else systems.default_name(path))
+        if self.fmt() == "cell2mol" and not self.cif.text().strip(): self.cif.setText(systems.matching_cif(path))
+
+    def pick_cif(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "The .cif of this cell", os.path.dirname(self.file.text()), "CIF files (*.cif);;All files (*)")
+        if path: self.cif.setText(path)
+
+    def add(self) -> None:
+        system, path = self.system.currentText(), self.file.text().strip()
+        if not path: QMessageBox.information(self, "No file", "Choose the file to add."); return
+        why = systems.edit_blocked(self.tab.session.info.filepath, system)
+        if why: QMessageBox.information(self, "Not now", why); return
+        try: self.added = systems.add_source(self.tab.session.env, system, self.fmt(), path, self.name.text().strip() or systems.default_name(path),
+                                             cif=self.cif.text().strip(), env_path=self.tab.session.info.filepath)
+        except Exception as exc: QMessageBox.warning(self, "Not added", str(exc)); return
+        self.accept()
+
+class ItemDialog(QDialog):
+    """What a double-click on the tree opens, like the Pipeline's editors: SCOPE's own description of the system, source or state
+    (its __repr__), its structure, and for a source or a state the charge and spin with the buttons that change them."""
+    def __init__(self, tab: "SystemsTab", data: tuple):
+        super().__init__(tab); self.tab, self.data = tab, tuple(data); self.setAttribute(Qt.WA_DeleteOnClose)
+        kind = self.data[0]; name = " · ".join(str(x) for x in self.data[1:])
+        self.setWindowTitle(f"{kind.capitalize()} {name}"); theme.fit(self, 1180, 780)
+        from PySide6.QtGui import QFontDatabase
+        from scope.gui.structure_view import StructurePanel
+        self.head = QLabel(); self.head.setWordWrap(True)
+        self.text = QPlainTextEdit(); self.text.setReadOnly(True); self.text.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont)); self.text.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.structure = StructurePanel()
+        self.panel = SourcePanel(tab, on_saved=self.reload) if kind in ("source", "state") else None
+        left = QWidget(); ll = QVBoxLayout(left); ll.setContentsMargins(0, 0, 0, 0); ll.addWidget(QLabel("SCOPE's description")); ll.addWidget(self.text, 1)
+        if self.panel: ll.addWidget(self.panel)
+        split = QSplitter(Qt.Horizontal); split.addWidget(left); split.addWidget(self.structure); split.setStretchFactor(0, 1); split.setStretchFactor(1, 1); split.setSizes([560, 560])
+        close = QPushButton("Close"); close.clicked.connect(self.accept)
+        row = QHBoxLayout(); row.addStretch(1); row.addWidget(close)
+        lay = QVBoxLayout(self); lay.addWidget(self.head); lay.addWidget(split, 1); lay.addLayout(row)
+        self.reload()
+
+    def reload(self) -> None:
+        """Reads the system again (after a change) and shows the item."""
+        from scope.gui import structure
+        kind, system = self.data[0], self.data[1]; r = self.tab.row(system)
+        obj = self.tab.loaded(r.file) if r and r.file else None
+        if obj is None:
+            self.head.setText(f"System <b>{system}</b>: " + ("no system file in this folder." if r and not r.file else "the system file cannot be read."))
+            found = structure.structures_for(r, self.tab.session.info.sources_path if self.tab.session.info else "") if r else []
+            if found: self.structure.set_structures(found, "", system)
+            else: self.structure.clear("No structure could be read for this system.")
+            if self.panel: self.panel.show_none("")
+            return
+        target, title = obj, None
+        try:
+            if kind != "system":
+                src = systems.find_source(obj, self.data[2]); target = src
+                if kind == "state":
+                    target = next((st for st in getattr(src, "states", []) or [] if str(st.name) == self.data[3]), src); title = f"{src.name} · {self.data[3]}"
+        except KeyError: self.head.setText(f"'{self.data[2]}' is no longer in system <b>{system}</b>."); return
+        try: description = repr(target)
+        except Exception as exc: description = f"(SCOPE could not describe it: {type(exc).__name__}: {exc})"
+        self.text.setPlainText(description)
+        found = structure.structures_from(obj)
+        if found: self.structure.set_structures(found, description, system)
+        else: self.structure.clear("No structure could be read for this system.", description)
+        if kind == "system":
+            tree = systems.tree_from(obj)
+            self.head.setText(f"System <b>{system}</b>: {len(tree.sources)} source(s), branches: {', '.join(tree.branches) or 'none'}. Double-click a source in the tree to set its charge and spin.")
+            return
+        info = systems.source_info(src); self.panel.show_source(system, src, info)
+        self.head.setText(f"Source <b>{info.name}</b> of system <b>{system}</b>" + (f", state <b>{self.data[3]}</b>" if kind == "state" else "")
+                          + f": {info.kind or 'source'} {info.formula}, {info.natoms} atoms, from {systems.FORMAT_LABELS.get(info.fmt, info.fmt)}.")
+        for i in range(self.structure.chooser.count()):
+            text = self.structure.chooser.itemText(i)
+            if (title and text == title) or (not title and (text == src.name or text.startswith(f"{src.name} · "))): self.structure.chooser.setCurrentIndex(i); break
+
 class SystemsTab(QWidget):
-    """The systems of the environment as a tree: System → Source → State. Selecting a system shows its structures; selecting a source
-    (or one of its states) shows its charge and spin."""
+    """The systems of the environment as a tree that fills the page: System (bold) → Source (blue) → State (green), with each source's
+    total charge and spin. Create System makes an empty system, Add Source adds a file to the selected one; a double-click opens the
+    item (SCOPE's description, its structure, charge and spin)."""
+    COLUMNS = ["System / Source / State", "Charge", "Spin (2S)", "Formula · used by / holds"]
+
     def __init__(self, session):
         super().__init__()
-        self.session, self.rows, self.cache = session, [], {}                  ## cache: system file -> (fingerprint, loaded System)
-        self.tree = QTreeWidget(); self.tree.setColumnCount(4); self.tree.setHeaderLabels(["System / Source / State", "What", "Charge · spin", "Used by / holds"])
+        self.session, self.rows, self.cache, self.dialog = session, [], {}, None    ## cache: system file -> (fingerprint, loaded System)
+        self.tree = QTreeWidget(); self.tree.setColumnCount(len(self.COLUMNS)); self.tree.setHeaderLabels(self.COLUMNS)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeToContents); self.tree.header().setStretchLastSection(True)
-        self.tree.itemExpanded.connect(self.expand); self.tree.itemSelectionChanged.connect(self.show_details)
-        from scope.gui.structure_view import StructurePanel
-        self.structure = StructurePanel(); self.panel = SourcePanel(self)
-        refresh = QPushButton("Refresh"); refresh.clicked.connect(session.systemsChanged.emit)
-        imp = QPushButton("Import .xyz…"); imp.setProperty("primary", True); menu = QMenu(self)
+        for col in (1, 2): self.tree.headerItem().setTextAlignment(col, Qt.AlignCenter)
+        self.tree.setExpandsOnDoubleClick(False); self.tree.setAlternatingRowColors(True)
+        self.tree.itemExpanded.connect(self.expand); self.tree.itemDoubleClicked.connect(lambda item, _col: self.open_item(item))
+        self.create_btn, self.add_btn, refresh = QPushButton("Create System…"), QPushButton("Add Source…"), QPushButton("Refresh")
+        self.add_btn.setProperty("primary", True)
+        self.create_btn.setToolTip("A new, empty system: only its name. Then add its sources with Add Source…")
+        self.add_btn.setToolTip("Adds a file to the selected system as a new source: XYZ, a cell2mol cell with its .cif, or an RDKit molecule.")
+        self.create_btn.clicked.connect(self.create_system); self.add_btn.clicked.connect(self.add_source); refresh.clicked.connect(session.systemsChanged.emit)
+        imp = QPushButton("Import .xyz ▾"); menu = QMenu(self)
         menu.addAction("One new system per file (system = file name)…", self.import_each)
         menu.addAction("One new system with these files as its sources…", self.import_as_one)
-        self.add_action = menu.addAction("Add files as sources of the selected system…", self.import_into)
         imp.setMenu(menu); self.import_btn = imp
-        legend = QLabel("A <b>System</b> is one file of results. It holds <b>Sources</b> (one per .xyz: for instance the high- and the low-spin geometry of one compound), "
-                        "and each source holds <b>States</b>: 'initial' when imported, then the states that jobs write (their fstate)."); legend.setWordWrap(True); legend.setObjectName("pagesub")
-        row = QHBoxLayout(); row.addWidget(imp); row.addWidget(refresh); row.addStretch(1)
-        from PySide6.QtWidgets import QScrollArea, QFrame
-        panel_scroll = QScrollArea(); panel_scroll.setWidgetResizable(True); panel_scroll.setFrameShape(QFrame.NoFrame); panel_scroll.setWidget(self.panel)        ## never squeezed: it scrolls instead
-        top = QSplitter(Qt.Horizontal); top.addWidget(self.tree); top.addWidget(panel_scroll); top.setStretchFactor(0, 3); top.setStretchFactor(1, 2); top.setSizes([560, 420])
-        split = QSplitter(Qt.Vertical); split.addWidget(top); split.addWidget(self.structure); split.setStretchFactor(0, 1); split.setStretchFactor(1, 1); split.setSizes([400, 360])
-        lay = QVBoxLayout(self); lay.addLayout(row); lay.addWidget(legend); lay.addWidget(split, 1)
+        legend = QLabel("A <b>System</b> is one file of results. It holds <b>Sources</b> (an .xyz, a cell2mol cell or an RDKit molecule: for instance the high- "
+                        "and the low-spin geometry of one compound), and each source holds <b>States</b>: 'initial' when imported, then the states that jobs write. "
+                        "Charge and Spin (2S) are each source's totals; amber means not confirmed yet. <b>Double-click</b> a line to see it and to set them.")
+        legend.setWordWrap(True); legend.setObjectName("pagesub")
+        row = QHBoxLayout(); [row.addWidget(w) for w in (self.create_btn, self.add_btn, imp, refresh)]; row.addStretch(1)
+        lay = QVBoxLayout(self); lay.addLayout(row); lay.addWidget(legend); lay.addWidget(self.tree, 1)
         session.systemsChanged.connect(self.refresh)
 
     ##### tree #####
@@ -181,13 +309,13 @@ class SystemsTab(QWidget):
         return self.cache[file][1]
 
     def refresh(self) -> None:
-        self.rows = self.session.systems(); self.tree.clear(); self.panel.show_none()
+        self.rows = self.session.systems(); self.tree.clear()
+        bold = QFont(self.tree.font()); bold.setBold(True)
         for r in self.rows:
-            what = "system" if r.file else "no system file"
             done = (("finished: " + ", ".join(r.finished)) if r.finished else "") + (("  terminated: " + ", ".join(r.terminated)) if r.terminated else "")
-            it = QTreeWidgetItem(self.tree, [r.name, what, "", done]); it.setData(0, ROLE, ("system", r.name))
+            it = QTreeWidgetItem(self.tree, [r.name, "", "", done if r.file else "no system file"]); it.setData(0, ROLE, ("system", r.name)); it.setFont(0, bold)
+            it.setToolTip(0, "A system: double-click to see SCOPE's description and its structures.")
             if r.file: QTreeWidgetItem(it, ["…"])                              ## filled when expanded
-        self.structure.clear("Import a system to see its structure here." if not self.rows else "")
         if self.rows: self.tree.setCurrentItem(self.tree.topLevelItem(0)); self.tree.topLevelItem(0).setExpanded(True)
 
     def row(self, name: str):
@@ -199,17 +327,28 @@ class SystemsTab(QWidget):
         item.takeChildren(); r = self.row(data[1]); obj = self.loaded(r.file) if r and r.file else None
         if obj is None: QTreeWidgetItem(item, ["(the system file cannot be read)"]); return
         tree = systems.tree_from(obj)
-        item.setText(3, (item.text(3) + "   " if item.text(3) else "") + f"{len(tree.sources)} source(s), branches: {', '.join(tree.branches) or 'none'}")
+        item.setText(3, (item.text(3) + "   " if item.text(3) else "") + (f"{len(tree.sources)} source(s), branches: {', '.join(tree.branches) or 'none'}" if tree.sources else "empty: Add Source… gives it a source"))
         for s in tree.sources: self.add_source_item(item, data[1], s)
 
     def add_source_item(self, parent: QTreeWidgetItem, system: str, s: "systems.SourceInfo") -> QTreeWidgetItem:
         c = theme.colors()
-        it = QTreeWidgetItem(parent, [s.name, f"{s.kind or 'source'} {s.formula}", s.summary, ", ".join(s.branches) or "no branch yet"]); it.setData(0, ROLE, ("source", system, s.name))
-        if s.origin != "user" or s.parity_ok is False: it.setForeground(2, QBrush(QColor(c["err"] if s.parity_ok is False else c["warn"])))
-        it.setToolTip(2, "Totals of the source (sums of its atoms' values). Every state uses them." + ("" if s.origin == "user" else " Still SCOPE's import default: check them."))
+        number = lambda v: "?" if v is None else (f"{v:+d}" if v else "0")
+        it = QTreeWidgetItem(parent, [s.name, number(s.charge), "?" if s.spin is None else str(s.spin), f"{s.formula} · " + (", ".join(s.branches) or "no branch yet")])
+        it.setData(0, ROLE, ("source", system, s.name)); it.setForeground(0, QBrush(QColor(c["accent"])))
+        it.setToolTip(0, f"A source ({s.kind or 'source'}, {s.natoms} atoms, from {systems.FORMAT_LABELS.get(s.fmt, s.fmt)}): double-click to see it and set its charge and spin.")
+        for col in (1, 2): it.setTextAlignment(col, Qt.AlignCenter)
+        if s.parity_ok is False:
+            tip = f"{s.electrons - s.charge} electrons cannot have 2S = {s.spin}: fix the charge or the spin (double-click)."; colour = c["err"]
+        elif s.origin != "user":
+            tip = "Not confirmed yet. " + systems.default_note(s.fmt) + " Double-click to check them."; colour = c["warn"]
+        else: tip, colour = "Totals of the source (sums of its atoms' values), set or confirmed by you. Every state uses them.", None
+        for col in (1, 2):
+            it.setToolTip(col, tip)
+            if colour: it.setForeground(col, QBrush(QColor(colour)))
         for st in s.states:
             holds = ", ".join(x for x in ("geometry" if st.has_geometry else "", "energy" if st.has_energy else "", f"{st.n_freqs} frequencies" if st.n_freqs else "") if x) or "nothing yet"
-            sit = QTreeWidgetItem(it, [st.name, "state", "", holds + (f" · {st.n_comps} calculation(s)" if st.n_comps else "")]); sit.setData(0, ROLE, ("state", system, s.name, st.name))
+            sit = QTreeWidgetItem(it, [st.name, "", "", holds + (f" · {st.n_comps} calculation(s)" if st.n_comps else "")]); sit.setData(0, ROLE, ("state", system, s.name, st.name))
+            sit.setForeground(0, QBrush(QColor(c["ok"]))); sit.setToolTip(0, "A state of the source: double-click to see it.")
         it.setExpanded(True)
         return it
 
@@ -222,26 +361,12 @@ class SystemsTab(QWidget):
         for i in range(top.childCount()):
             if top.child(i).data(0, ROLE) == ("source", system, source): self.tree.setCurrentItem(top.child(i)); break
 
-    ##### selection #####
-    def show_details(self) -> None:
-        from scope.gui import structure
-        items = self.tree.selectedItems()
-        if not items or not items[0].data(0, ROLE): return
-        data = items[0].data(0, ROLE); r = self.row(data[1])
-        if r is None: return
-        obj = self.loaded(r.file) if r.file else None
-        details = repr(obj) if obj is not None else ("No system binary in this folder." if not r.file else f"Cannot read {r.file}")
-        found = structure.structures_from(obj) if obj is not None else structure.structures_for(r, self.session.info.sources_path if self.session.info else "")
-        if found: self.structure.set_structures(found, details, r.name)
-        else: self.structure.clear("No structure could be read for this system.", details)
-        if data[0] == "system" or obj is None: self.panel.show_none(f"System <b>{r.name}</b>: select one of its sources to see and set its charge and spin."); return
-        try: src = systems.find_source(obj, data[2])
-        except KeyError: self.panel.show_none(); return
-        self.panel.show_source(r.name, src, systems.source_info(src))
-        title = f"{src.name} · {data[3]}" if data[0] == "state" else None
-        for i in range(self.structure.chooser.count()):
-            text = self.structure.chooser.itemText(i)
-            if (title and text == title) or (not title and (text == src.name or text.startswith(f"{src.name} · "))): self.structure.chooser.setCurrentIndex(i); break
+    def open_item(self, item: QTreeWidgetItem) -> "ItemDialog | None":
+        """Double-click: the item's window (window-modal, so the page stays as it is behind it)."""
+        data = item.data(0, ROLE) if item else None
+        if not data: return None
+        self.dialog = ItemDialog(self, data); self.dialog.open()
+        return self.dialog
 
     def selected_system(self) -> str:
         items = self.tree.selectedItems(); data = items[0].data(0, ROLE) if items else None
@@ -251,10 +376,34 @@ class SystemsTab(QWidget):
         for i in range(self.tree.topLevelItemCount()):
             if self.tree.topLevelItem(i).text(0) == name: self.tree.setCurrentItem(self.tree.topLevelItem(i)); return
 
-    ##### import #####
+    ##### create and add #####
+    def need_environment(self) -> bool:
+        if self.session.env: return True
+        QMessageBox.information(self, "No environment", "Create or open an environment first."); return False
+
+    def create_system(self) -> None:
+        """Create System: an empty system, only its name (its sources come with Add Source…)."""
+        if not self.need_environment(): return
+        name, ok = QInputDialog.getText(self, "Create System", "Name of the new system (letters, digits, '_', '-' or '.'):")
+        if not ok or not name.strip(): return
+        try: systems.create_system(self.session.env, name.strip())
+        except Exception as exc: QMessageBox.warning(self, "System not created", str(exc)); return
+        self.session.systemsChanged.emit(); self.select_system(name.strip())
+
+    def add_source(self) -> None:
+        """Add Source: a file of the chosen format becomes a new source of the selected system."""
+        if not self.need_environment(): return
+        names = [r.name for r in self.rows if r.file]
+        if not names: QMessageBox.information(self, "No system yet", "Create a system first: Create System…"); return
+        dialog = AddSourceDialog(self, names, self.selected_system())
+        if not dialog.exec() or not dialog.added: return
+        system = dialog.system.currentText(); self.session.systemsChanged.emit(); self.reload_source(system, dialog.added)
+        QMessageBox.information(self, "Source added", f"Added '{dialog.added}' to '{system}'.\n\nCheck its charge and spin: double-click it in the tree.\n\n{systems.CLUSTER_NOTE}")
+
+    ##### quick .xyz import #####
     def pick_files(self) -> list:
-        if not self.session.env: QMessageBox.information(self, "No environment", "Create or open an environment first."); return []
-        paths, _ = QFileDialog.getOpenFileNames(self, "Import .xyz files", self.session.info.sources_path, "XYZ files (*.xyz)")
+        if not self.need_environment(): return []
+        paths, _ = QFileDialog.getOpenFileNames(self, "Import .xyz files", self.session.info.sources_path, "XYZ files (*.xyz);;All files (*)")
         return paths
 
     def import_each(self) -> None:
@@ -271,20 +420,3 @@ class SystemsTab(QWidget):
         try: systems.create_system(self.session.env, name.strip(), [(p, systems.default_name(p)) for p in paths])
         except Exception as exc: QMessageBox.warning(self, "System not created", str(exc)); return
         self.session.systemsChanged.emit(); self.select_system(name.strip())
-
-    def import_into(self) -> None:
-        names = [r.name for r in self.rows if r.file]
-        if not names: QMessageBox.information(self, "No system yet", "Create a system first: Import .xyz → One new system…"); return
-        current = self.selected_system()
-        system, ok = QInputDialog.getItem(self, "Add sources", "Add the files as sources of system:", names, names.index(current) if current in names else 0, False)
-        if not ok: return
-        why = systems.edit_blocked(self.session.info.filepath, system)
-        if why: QMessageBox.information(self, "Not now", why); return
-        added = []
-        for p in self.pick_files():
-            name, ok = QInputDialog.getText(self, "Source name", f"Name of the source made from {os.path.basename(p)}:", text=systems.default_name(p))
-            if not ok: continue
-            try: added.append(systems.add_source_xyz(self.session.env, system, p, name, env_path=self.session.info.filepath))
-            except Exception as exc: QMessageBox.warning(self, "Not added", f"{os.path.basename(p)}: {exc}")
-        self.session.systemsChanged.emit(); self.select_system(system)
-        if added: QMessageBox.information(self, "Sources added", f"Added to '{system}': {', '.join(added)}.\n\nTheir charge and spin are SCOPE's import default (0, singlet): check them in the Source box.\n\n{systems.CLUSTER_NOTE}")

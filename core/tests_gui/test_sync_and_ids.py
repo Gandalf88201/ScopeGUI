@@ -87,6 +87,7 @@ def test_run_before_upload_says_upload_first(cluster, local, tmp_path, monkeypat
     win = MainWindow(); win.session.set_environment(env, info); tab = win.remote_tab
     inp = tmp_path / "opt.scope"; inp.write_text(JOB); win.session.add_inputs([str(inp)])
     tab.name.setText("fake"); tab.host.setEditText(cluster.host); tab.scope_bin.setText(cluster.scope_bin); tab.root.setText(cluster.remote_root); tab.env_file.setText(cluster.remote_env)
+    from test_remote import folders_for; tab.folders = folders_for(cluster)                # as after Test connection
     assert tab.save_profile(); tab.refresh_systems(); tab.system.setCurrentText("water")
     tab.run_remote(); wait(app, tab)                                         # nothing uploaded yet
     assert "Not started" in tab.status.text() and "Press Upload" in tab.status.text() and "system file of 'water'" in tab.status.text()

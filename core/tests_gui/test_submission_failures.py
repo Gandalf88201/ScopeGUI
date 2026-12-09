@@ -124,7 +124,7 @@ def test_an_accepted_submission_prints_the_scheduler_answer(tmp_path, capsys):
 
 def test_run_task_reports_a_refused_job_and_the_states_it_would_have_written():
     import importlib
-    rt = importlib.import_module("scope.utils.run_task")                    ## the module: scope.utils exports the function under that name
+    rt = importlib.import_module("scope.run_task")
     class Refused:
         out_path, qc_data = "/p/Computations/water/demo/water_opt.log", SimpleNamespace(fstate="opt")
         def run(self, *a, **k): raise SubmissionError("COMPUTATION.SUBMIT: failed", "sbatch: error: Batch job submission failed:\nTime limit specification required")
@@ -136,7 +136,7 @@ def test_run_task_reports_a_refused_job_and_the_states_it_would_have_written():
 
 def test_scope_run_exits_non_zero_when_a_job_was_refused(monkeypatch, capsys):
     from scope.cli import run as cli_run, main as cli_main
-    from scope.utils.run_task import RunReport
+    from scope.run_task import RunReport
     monkeypatch.setattr(cli_run, "clear_screen", lambda: None)
     monkeypatch.setattr(cli_run, "load_binary", lambda path: SimpleNamespace(systems_path="/p/Systems/"))
     args = SimpleNamespace(quiet=True, verbose=False, errors=False, inp_path=["a.scope"], env_path="e.npy", sys_name="water")
@@ -156,6 +156,7 @@ def test_scope_run_exits_non_zero_when_a_job_was_refused(monkeypatch, capsys):
 SCOPE = """#!/bin/bash
 # Fake scope. Files in its folder choose what `run` does: 'refuse' prints sbatch's refusal (exit 0, as SCOPE before the fix),
 # 'exit4' exits 4 (SCOPE with the fix), 'submit' prints sbatch's acceptance.
+[ "$1 $2" = "set_path --help" ] && { echo "  --from_env"; exit 0; }       # a SCOPE that knows set_path --from_env
 D=$(dirname "$0"); echo "$*" >> "$D/calls"
 [ "$1" = set_path ] && { echo "set_path ok"; exit 0; }
 if [ -f "$D/refuse" ]; then echo "sbatch: error: Batch job submission failed: Invalid account or account/partition combination specified"; fi

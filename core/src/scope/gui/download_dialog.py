@@ -22,7 +22,7 @@ class DownloadDialog(QDialog):
         self.p, self.info, self.system, self.files, self.listing, self.tasks, self.busy, self.unread = profile, info, system, [], {}, [], False, []
         self.wanted = set(wanted or [])                                     ## files to tick (outputs the Results page misses), instead of the usual proposal
         self.setWindowTitle(f"Download results of '{system}'"); theme.fit(self, 980, 640)
-        src  = f"{profile.host}:{profile.remote_root.rstrip('/')}/Computations/{system}/"; dst = os.path.join(info.computations_path, system) + "/"
+        src  = f"{profile.host}:{remote.system_dir(profile, 'computations', system)}/"; dst = os.path.join(info.computations_path, system) + "/"
         head = QLabel(f"From  <b>{src}</b><br>to  <b>{dst}</b>  (this workspace's folder)"); head.setTextFormat(Qt.RichText); head.setWordWrap(True)
         self.filter = QLineEdit(); self.filter.setPlaceholderText("Show only… (for instance *.log or opt)"); self.filter.setClearButtonEnabled(True)
         self.limit  = QDoubleSpinBox(); self.limit.setRange(1, 1_000_000); self.limit.setValue(200); self.limit.setSuffix(" MB"); self.limit.setDecimals(0)
@@ -62,7 +62,7 @@ class DownloadDialog(QDialog):
         self.set_busy(False)
         self.listing = transfer.parse_listing(res.stdout)
         if not self.listing: self.summary.setText("The cluster folder could not be listed: " + (res.stderr.strip().splitlines()[-1] if res.stderr.strip() else f"exit code {res.returncode}")); return
-        if not self.listing.get("exists"): self.summary.setText(f"There is no Computations/{self.system} folder on the cluster yet. Run the system on the cluster first."); return
+        if not self.listing.get("exists"): self.summary.setText(f"There is no {remote.system_dir(self.p, 'computations', self.system)} folder on the cluster yet. Run the system on the cluster first."); return
         self.files = transfer.compare(self.listing, self.info, self.system, self.limit.value())
         local_npy = os.path.join(self.info.systems_path, self.system, f"{self.system}.npy")
         remote_npy = self.listing.get("system")

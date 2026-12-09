@@ -93,27 +93,27 @@ A branch of your own (for instance a development branch that follows no branch o
 ## Quick start
 
 1. **Environment.** Choose a project folder, for instance `~/scope_project`, and press **Create local environment**.
-2. **Systems.** Press **Import .xyz…** and choose a molecule.
+2. **Systems.** Press **Create System…**, then **Add Source…** and choose a molecule (or **Import .xyz ▾** to make a system from each `.xyz` in one go).
 3. **Pipeline.** Press **New input…**, fill in the form and save. Add a second input for the next calculation and list the first one under *Requisites*.
 4. **Run.** Choose the system and press **Run**.
 5. **Cluster** (optional). Add your cluster, press **Test connection**, then upload, run and download.
 
 ## Workspaces
 
-A workspace is one project as this window sees it: an environment, the input files of its pipeline, a cluster connection and a project folder on that cluster. You can keep several and switch between them; the window shows one at a time.
+A workspace is one project as this window sees it: an environment, the input files of its pipeline, a cluster connection and the environment file it uses on that cluster. You can keep several and switch between them; the window shows one at a time.
 
 | Part of a workspace | Where you set it |
 |---|---|
 | Environment (local folders) | 1 · Environment |
 | Input files of the pipeline | 3 · Pipeline |
 | Cluster connection (a saved profile) | 5 · Cluster, top part. One profile can serve many workspaces. |
-| Project folder and environment file on the cluster | 5 · Cluster, *Project on the cluster* |
+| Environment file on the cluster | 5 · Cluster, *Project on the cluster* |
 
 ### Create, switch, rename, delete
 
 The switcher sits under the SCOPE title in the left bar.
 
-- **+** makes a new, empty workspace and opens step 1. It keeps the cluster connection of the workspace you were in and proposes `~/scope_projects/<name>` as its project folder on the cluster.
+- **+** makes a new, empty workspace and opens step 1. It keeps the cluster connection of the workspace you were in.
 - Choose a workspace in the list to switch. Everything is saved as you work, so nothing is lost by switching or by closing the window, which reopens on the workspace shown last.
 - **⋯** renames or deletes the workspace shown. Deleting removes only the workspace from this window: its environment, systems, input files, runs and everything on the cluster stay as they are. The last workspace cannot be deleted.
 
@@ -121,7 +121,7 @@ The switcher sits under the SCOPE title in the left bar.
 
 - **⋯ › Export this workspace…** writes a small file with the workspace (its paths, input list and cluster project) and the connection of its profile. No project file is copied and no password exists to be copied.
 - **⋯ › Import a workspace…** reads such a file, for instance on another computer. A workspace name already in use gets *(2)*; a different saved connection with the same name is never replaced (the imported one gets a new name). Paths that do not exist on this computer are listed, so you can open the environment and inputs from where they are.
-- If two workspaces use the same project folder on the same cluster, the Cluster page says so. It is allowed, but do not run the same system from both.
+- If two workspaces use the same environment file on the same cluster (so the same Sources, Systems and Computations folders), the Cluster page says so. It is allowed, but do not run the same system from both.
 
 ### Runs and workspaces
 
@@ -129,7 +129,7 @@ Runs do not belong to the window, so they keep going whichever workspace is show
 
 > **Warning.** Two workspaces can point to the same environment. The Run page then refuses to start a system that is already running from that environment, from any workspace or window, because two runs of one system overwrite each other's results.
 
-> **Note.** The first time this version starts, it makes a workspace called *Default* from what the window remembered before: the last environment and, if there was exactly one cluster profile, its project folder. Runs started with an older version are shown there.
+> **Note.** The first time this version starts, it makes a workspace called *Default* from what the window remembered before: the last environment and, if there was exactly one cluster profile, its cluster environment. Runs started with an older version are shown there.
 
 ## Runs
 
@@ -206,33 +206,42 @@ The environment tells SCOPE where your files live. It records three folders:
 
 A system is the container for one molecule or crystal and everything calculated on it.
 
-The tree lists the systems found in the environment's Systems folder as **System → Source → State**, with the branches that are finished or terminated (SCOPE marks them with small files named `<branch>_FINISHED` and `<branch>_TERMINATED`). Open a system to see its sources, and a source to see its states and what each holds (geometry, energy, frequencies). Select a system to see its structures below; the first system is shown straight away. Select a source (or one of its states) to see and set its charge and spin in the **Source** box.
+The tree fills the page. It lists the systems found in the environment's Systems folder as **System → Source → State**: a system in **bold**, its sources in **blue**, their states in **green**. **Charge** and **Spin (2S)** are each source's totals, as numbers: amber when they were never confirmed, red when the spin cannot match the number of electrons (hover for the reason). The last column gives the formula and the branches that use the source, or, for a state, what it holds (geometry, energy, frequencies); on a system it says which branches are finished or terminated (SCOPE marks them with small files named `<branch>_FINISHED` and `<branch>_TERMINATED`).
+
+**Double-click** a system, a source or a state to open its window, as in the Pipeline: SCOPE's own description of it (what SCOPE prints for the object), its structure, and for a source or a state the charge and spin with the buttons that change them. Changes are saved at once and the tree follows.
 
 ### The structure
 
-The lower half shows the structure SCOPE will compute, as SCOPE holds it in the system file: the atoms, their coordinates and the bonds SCOPE perceived.
+The right half of that window shows the structure SCOPE will compute, as SCOPE holds it in the system file: the atoms, their coordinates and the bonds SCOPE perceived.
 
 - **3D view:** drag to rotate, scroll to zoom, double-click (or **Reset view**) to start again. The start view shows the molecule spread out as much as possible, turned the same way as the 2D drawing, so the two can be compared atom by atom. **Hydrogens** and **Element labels** switch what is drawn.
 - **Show:** each source of the system and each of its states. A new system has one state, *initial*; after calculations, the geometries they produced (an optimised structure, for instance) appear here too, so you can compare them.
 - **Formula, atoms, charge and spin** are read from the system.
 - **2D drawing:** the same atoms and bonds drawn flat, with double bonds and aromatic rings when they can be worked out from the geometry and the charge. No atom is ever added: if the bond orders cannot be worked out (a missing hydrogen, a radical, a metal), every bond is drawn single and a line under the drawing says so. The drawing keeps its proportions at any size of the window. That line is also a useful warning that the structure may not be what you meant.
-- **SCOPE details…** opens SCOPE's own text description of the system (sources, branches, folders) in a separate window that you can resize, scroll and copy from. It stays open while you select other systems and is updated when you press the button again.
+- **SCOPE details…** opens SCOPE's own text description of the system (sources, branches, folders) in a separate window that you can resize, scroll and copy from. It is updated when you press the button again.
 
 > **Note.** If the system file cannot be read, the window shows the system's `.xyz` file instead, with bonds guessed from distances, and says so.
 
-### Import molecules
+### Create systems and add sources
 
-**Import .xyz…** offers three ways:
+- **Create System…** makes a new, empty system: you give only its name.
+- **Add Source…** adds a file to the selected system as a new source. You say which **format** the file is in; any file name is accepted, and the file is checked by reading it:
+  - **XYZ coordinates**: a text file with the number of atoms, a comment line, then one `Element x y z` line per atom.
+  - **cell2mol cell**: a `.gmol` file (a pickled cell2mol Cell) **and its `.cif`**, as `scope_sco` needs both. The window proposes the `.cif` found next to the `.gmol`. Both are copied to a folder of their own, `Sources/<system>/<source>/`, the layout `scope_sco` reads. A cell that cell2mol flagged with warnings is refused, as SCOPE does.
+  - **RDKit molecule**: a pickled RDKit `Mol` with 3D coordinates and explicit hydrogens (`Chem.AddHs(mol, addCoords=True)`). Each atom's formal charge and radical electrons become its charge and spin. Only the atoms and coordinates go into the system file.
 
-- **One new system per file**: each file becomes its own system, named after the file (without `.xyz`).
-- **One new system with these files as its sources**: you name the system, and each file becomes one of its sources (for instance `fe_hs.xyz` and `fe_ls.xyz` for the two spin states of one compound). This is the usual case when the structures belong together.
-- **Add files as sources of the selected system**: the files become new sources of a system that already exists. You confirm the name of each source (dots in the file name are kept). Refused while a run of that system is active on this computer; the previous system file is kept as `<system>.npy.bak-<time>`.
+  You confirm the name of the source (dots in the file name are kept). Refused while a run of that system is active on this computer; the previous system file is kept as `<system>.npy.bak-<time>`.
+- **Import .xyz ▾** is the quick way for `.xyz` files: **One new system per file** (each file becomes its own system, named after the file) or **One new system with these files as its sources** (you name the system; for instance `fe_hs.xyz` and `fe_ls.xyz` for the two spin states of one compound).
 
 Every file is copied into `Sources/<system>/`.
 
+> **Warning.** A cell2mol or RDKit file is a Python pickle: reading one can run code. Open only files you made or trust.
+
 ### Charge and spin
 
-An `.xyz` file has neither, so an imported source starts with every atom at charge 0 and spin 0. That is SCOPE's **import default**: the Source box says so in amber, and the Run page warns before running a source whose values were never checked. A radical with the default spin 0 is shown in red: its electron count cannot have 2S = 0.
+An `.xyz` file has neither, so a source imported from one starts with every atom at charge 0 and spin 0. That is SCOPE's **import default**. An RDKit molecule brings its formal charges and radicals, and a cell2mol cell what SCOPE imported from it. Until you confirm them, the values are shown in amber (in the tree and in the source's window, which says where they come from), and the Run page warns before running such a source. A radical with spin 0 is shown in red: its electron count cannot have 2S = 0.
+
+The source's window (double-click it) has:
 
 - **Total charge** and **Total spin (2S)**: what every calculation of the source uses (Gaussian writes them as charge and multiplicity 2S + 1). They are the **sums of the atoms' values**, as SCOPE stores them. **Save totals** sets every atom to 0 and puts the whole charge and spin on one atom (the first metal, else the first atom), which avoids SCOPE's own behaviour of adding to whatever atom 1 already had. **Confirm as they are** marks the current values as checked.
 - **Atoms…** lists every atom with its charge, its spin and the atoms it is bonded to, and lets you set them one by one (for instance the spin on each metal centre, which Quantum ESPRESSO uses to start the magnetisation). The totals update as you type.
@@ -326,7 +335,7 @@ A run starts as a separate process and writes its output to a log file. It keeps
 
 Runs of different systems can go on at the same time, whether they share an environment or not, and from different workspaces.
 
-> **Warning.** Never run the same system twice at once. Each run loads the system file when it starts and saves it when it ends, so the run that finishes last overwrites what the other one registered. Both runs still submit their jobs, but the system file forgets one of them until you run that input again; SCOPE then finds the job by its name in the queue and registers it again. For this reason the Run page refuses to start a system that is already running from the same environment (from any workspace or window), and the cluster launcher refuses a second run of the same system in one project folder.
+> **Warning.** Never run the same system twice at once. Each run loads the system file when it starts and saves it when it ends, so the run that finishes last overwrites what the other one registered. Both runs still submit their jobs, but the system file forgets one of them until you run that input again; SCOPE then finds the job by its name in the queue and registers it again. For this reason the Run page refuses to start a system that is already running from the same environment (from any workspace or window), and the cluster launcher refuses a second run of the same system with one cluster environment.
 
 ## 5 · Cluster
 
@@ -348,36 +357,24 @@ pip install "cell2mol @ git+https://github.com/lcmd-epfl/cell2mol.git@55649ba5f4
 pip install scope-qc
 ```
 
-3. **A cluster environment exists.** On the cluster, run `scope config -n cluster`. It asks for the three folders (give it `<project>/Sources`, `<project>/Systems` and `<project>/Computations`, all inside one project folder), detects the scheduler, then asks for the module names of Gaussian 16 and Quantum ESPRESSO (press Enter to skip one) and for the queues. The result is the file `scope_env_cluster.npy`.
+3. **A cluster environment exists.** On the cluster, run `scope config -n cluster`. It asks for the three folders (any names, anywhere: `~/RUNS/Sources`, `~/work/1-Sources`, Sources on a scratch disk…), detects the scheduler, then asks for the module names of Gaussian 16 and Quantum ESPRESSO (press Enter to skip one) and for the queues. The result is the file `scope_env_cluster.npy`, in the folder where you ran the command. If you already use SCOPE on the cluster, you already have one: use it.
 
 The module names you give there are what SCOPE uses to find Gaussian 16 and Quantum ESPRESSO (see *The three lights*).
 
-### A new project folder: Set up this folder…
+### The environment decides the folders
 
-Each project folder on the cluster needs its own environment file whose three folders are `<project>/Sources`, `<project>/Systems` and `<project>/Computations`, otherwise **Folder layout** fails. `scope config` would ask every question again. The window does it for you instead:
+The window asks only for the **cluster environment file**. The environment says where the Sources, Systems and Computations folders are, whatever their names, and **Test connection** reads them from it: Upload copies there, Run runs there and Download reads from there. The folders are shown under the field in card 2.
 
-1. In **2 · Project on the cluster**, type the new project folder (it need not exist), keep the environment file you already use, and press **Test connection**.
-2. When the test finds that the folder is not set up, **Set up this folder…** appears under the two fields. Press it.
-3. Choose **Make a new environment file for this folder** (recommended: the file you already use is not touched) and the environment to copy queues and modules from. The list offers the environment files of your workspaces on the same cluster. Or choose **Change the current environment file**, which keeps a backup and warns if other workspaces use the same file.
-4. Press **Preview**: the cluster says what it would create or change, and nothing changes yet. Then press **Apply**. The window fills in the new environment file, saves it with the workspace and tests the connection again.
-
-Nothing is moved or deleted. A file that already exists is replaced only if you tick the box (a backup is kept), and a change is refused while the old folders still hold systems unless you tick the box. If no working environment is known for this cluster yet, make one once with `scope config` on the cluster; after that every new project folder is one click.
-
-The same is available as a command on the cluster: `scope-project` (next to `scope-gui` in the SCOPE folder; `scope-project --help` explains it). Copy it to the cluster once (for instance `scp scope-project <host>:~/bin/`), then, on the cluster, with SCOPE's Python active (for instance `conda activate scope`):
-
-| To… | Run on the cluster |
-|---|---|
-| Start a new project folder | `scope-project ~/JOB2 --from ~/scope_env_RUNS.npy` |
-| Repair an environment whose folders are elsewhere | `scope-project ~/RUNS --fix ~/scope_env_RUNS.npy` |
-| Only check | `scope-project ~/RUNS --check ~/scope_env_RUNS.npy` |
-
-A new project gets the folders and `<project>/scope_env_<folder name>.npy` (`--name` chooses another name). The script ends by printing the two values for **2 · Project on the cluster**: the project folder and the environment file. **--fix** keeps a backup of the file and never moves or deletes data: if the old folders hold systems, it stops and lists them (add `--force` to change the paths anyway). `--dry-run` shows what would happen. Set `SCOPE_TEMPLATE_ENV` to a working environment file in `~/.bashrc` to leave out `--from`.
+- **Another project on the cluster**: use another environment, made once with `scope config` on the cluster, and give its file to that workspace. The window never copies or changes an environment file.
+- **Two workspaces with the same environment file** share the same folders: card 2 warns about it.
+- The window keeps its own run files (the uploaded input files in `inputs/`, the run logs in `logs/`) in the folder of the environment file.
+- If the test finds no environment at the path given, card 2 says how to make one (log in from a terminal, activate SCOPE's Python environment and run `scope config -n NAME`).
 
 ### Set up a profile
 
-The page has three cards, in the order you use them. **1 · Cluster** is the profile: the connection to one cluster, shared by all workspaces. Once it is saved and complete it takes one line (who, where, where `scope` is) with **Connect…**, **Disconnect** and **Test connection**; **Edit…** shows its fields (host, user, port, path of `scope`, **Save profile**), and a new or incomplete profile shows them by itself. The three lights and, after a test, **Details of the last test** are in this card too (the details open by themselves when something needs a look). **2 · Project on the cluster** belongs to the workspace shown, so each workspace can use its own folder on the same cluster. **3 · Transfer and run** has the buttons of everyday use and the log.
+The page has three cards, in the order you use them. **1 · Cluster** is the profile: the connection to one cluster, shared by all workspaces. Once it is saved and complete it takes one line (who, where, where `scope` is) with **Connect…**, **Disconnect** and **Test connection**; **Edit…** shows its fields (host, user, port, path of `scope`, **Save profile**), and a new or incomplete profile shows them by itself. The three lights and, after a test, **Details of the last test** are in this card too (the details open by themselves when something needs a look). **2 · Project on the cluster** belongs to the workspace shown, so each workspace can use its own environment on the same cluster. **3 · Transfer and run** has the buttons of everyday use and the log.
 
-Press **New** (or start typing, the first time), fill in the connection and press **Save profile**. If the cluster needs a password, press **Connect…** now. Then fill in the project fields: they are saved with the workspace as you type. The yellow hint under the fields says what is still missing; it turns into a green tick when both parts are complete.
+Press **New** (or start typing, the first time), fill in the connection and press **Save profile**. If the cluster needs a password, press **Connect…** now. Then give the cluster environment file: it is saved with the workspace as you type. The yellow hint under the fields says what is still missing; it turns into a green tick when both parts are complete.
 
 | Field | Part | What to write | Example |
 |---|---|---|---|
@@ -387,12 +384,11 @@ Press **New** (or start typing, the first time), fill in the connection and pres
 | Port | Profile | The SSH port. Leave empty for the usual 22 (or the one in `~/.ssh/config`). Some clusters use another one. | `2122` |
 | Path of scope on the cluster | Profile | Where the `scope` program is. Prefer this field. | `~/miniconda3/envs/scope/bin/scope` |
 | Line that makes scope available (under *Advanced*) | Profile | Only if the path field is empty, for example `module load scope`. `conda activate` often does not work in this kind of shell, which is why the path is preferred. | |
-| Project folder on the cluster | Workspace | The folder that holds `Sources`, `Systems` and `Computations` | `~/scope_projects/water` |
-| Cluster environment file | Workspace | The `scope_env_*.npy` made by `scope config` | `~/scope_projects/water/scope_env_cluster.npy` |
+| Cluster environment file | Workspace | The `scope_env_*.npy` made by `scope config`. It says where Sources, Systems and Computations are. | `~/scope_env_cluster.npy` |
 
 > **Example.** If you log in with `ssh -p 2122 jsmith@login.cluster.org`, paste exactly that into **SSH host**: it becomes host `login.cluster.org`, user `jsmith`, port `2122`. `jsmith@login.cluster.org:2122` works too. Every command this window runs, and every file it copies, then uses that port and that user.
 
-> **Tip.** To find the values, log in and run `which scope` (the path of `scope`) and `pwd` inside the project folder. Paths start with `/` or `~/`, with no spaces and no `$VARIABLES`.
+> **Tip.** To find the values, log in and run `which scope` (the path of `scope`) and `ls ~/scope_env_*.npy` (the environment files). Paths start with `/` or `~/`, with no spaces and no `$VARIABLES`.
 
 ### Connect
 
@@ -406,7 +402,7 @@ Nothing you type is saved: it is passed to ssh and forgotten, never written to a
 
 If you prefer to type the password in the Terminal, press **Terminal command…** (under **Edit…**), copy the command (it already contains the port and the user of the profile), run it once in the Terminal app and log in. The window reuses that connection too.
 
-**On Windows.** The `ssh` that comes with Windows cannot keep a shared connection open, and the window cannot relay a password there, so every command logs in on its own with a **key**. The button is **Set up key login…**: it opens a console window that creates a key if you have none (press Enter twice for no passphrase: the window needs a key it can use without asking) and adds it to `~/.ssh/authorized_keys` on the cluster. You type the cluster password there, once, and the window never sees it. Then press **Test connection**. **Commands to do it yourself…** shows the same two commands for PowerShell. If the cluster does not accept keys, Windows cannot reach it from this window; use WSL or a Mac or Linux computer. Windows has no `rsync` either: files are then copied with `tar` through `ssh` (both come with Windows 10 and 11), whole files at a time, with their dates kept and nothing deleted.
+**On Windows.** The `ssh` that comes with Windows cannot keep a shared connection open, and the window cannot relay a password there, so every command logs in on its own with a **key**. The button is **Set up key login…**: it opens a console window that creates a key if you have none (press Enter twice for no passphrase: the window needs a key it can use without asking) and adds it to `~/.ssh/authorized_keys` on the cluster. You type the cluster password there, once, and the window never sees it. Then press **Test connection**. **Commands to do it yourself…** shows the same two commands for PowerShell. A key you already have **with a passphrase** cannot be used this way: make a second key without one just for the cluster (`ssh-keygen -t ed25519 -f $HOME\.ssh\id_scope`, Enter twice), add a `Host` block for the cluster with `IdentityFile ~/.ssh/id_scope` to `~/.ssh/config`, and copy that key's `.pub` to the cluster. If the cluster does not accept keys, Windows cannot reach it from this window; use WSL or a Mac or Linux computer. Windows has no `rsync` either: files are then copied with `tar` through `ssh` (both come with Windows 10 and 11), whole files at a time, with their dates kept and nothing deleted.
 
 ### Test connection
 
@@ -415,7 +411,7 @@ Press **Test connection**. It only reads: nothing is changed on the cluster. It 
 - SSH and the login shell;
 - Python on the cluster (SCOPE needs 3.12);
 - SCOPE and its version, compared with this computer: when both come from a git checkout the commits are compared, so a different copy of the code is flagged even when the version number is the same (otherwise only the version numbers are compared);
-- the project folder and the cluster environment file, and that the environment's three folders are the `Sources`, `Systems` and `Computations` inside the project folder;
+- the cluster environment file, the three folders it names (their paths are then shown in card 2; a folder that does not exist yet is created by Upload) and the folder of the file, where the window keeps its run files;
 - the scheduler commands (`sbatch`, `squeue`, `sinfo` for Slurm; `qsub`, `qstat` for SGE);
 - the software, as three lights;
 - that `TMPDIR` is set (SCOPE's job script needs it).
@@ -442,18 +438,18 @@ The lights are a snapshot: they change only when you press **Test connection** a
 | Button | What it does |
 |---|---|
 | **Upload** | Copies the selected system and the input files. It first compares both sides: it warns when the cluster's system file is newer than this computer's (uploading would replace it), and offers to copy the calculation files (inputs and outputs) that are only here, because the system file alone is not enough. |
-| **Run on the cluster** | Starts `scope run` there and shows the log here. SCOPE first runs `scope set_path` so that the paths stored in the system match the cluster folders. You confirm first, and the window says whether the input files will submit jobs. Run does not copy anything: if the system file (`Systems/<system>/<system>.npy`) or an input file is not on the cluster yet, nothing starts and the status line says to press **Upload** first. It also checks that the cluster environment file belongs to the project folder: SCOPE reads systems from the environment's *Systems* folder, so an environment made for another folder (for instance one shared by two workspaces with different project folders) would never find what Upload copied. Each project folder needs its own environment, created there with `scope config` or, faster, with **Set up this folder…** (see *A new project folder*). **Keep going until every job is done** (next to Run): one `scope run` submits only the jobs that are ready (a freq waits for its opt) and ends, so a chain normally needs a Run after each step. With this ticked the run stays on the cluster: after each `scope run` it counts this system's jobs in the scheduler queue; when none is left it is done (that run has read the last outputs), otherwise it looks again every 5 minutes and, once they have left the queue, runs `scope run` again. It stops if a run fails, if the queue cannot be read (Slurm and SGE are read), and after 30 runs; it goes on if you close the window, and **Stop** ends it. The log shows each step (lines starting with *Keep going:*). |
+| **Run on the cluster** | Starts `scope run` there and shows the log here. SCOPE first runs `scope set_path --from_env` so that the paths stored in the system are the environment's folders on the cluster (an older SCOPE without that option gets the same from its own Python). You confirm first, and the window says whether the input files will submit jobs. Run does not copy anything: if the system file (`Systems/<system>/<system>.npy`) or an input file is not on the cluster yet, nothing starts and the status line says to press **Upload** first. It also checks that the system file on the cluster is in the environment's Systems folder (press **Test connection** after changing the environment file). **Keep going until every job is done** (next to Run): one `scope run` submits only the jobs that are ready (a freq waits for its opt) and ends, so a chain normally needs a Run after each step. With this ticked the run stays on the cluster: after each `scope run` it counts this system's jobs in the scheduler queue; when none is left it is done (that run has read the last outputs), otherwise it looks again every 5 minutes and, once they have left the queue, runs `scope run` again. It stops if a run fails, if the queue cannot be read (Slurm and SGE are read), and after 30 runs; it goes on if you close the window, and **Stop** ends it. The log shows each step (lines starting with *Keep going:*). |
 | **Watch runs** | Finds a run that is active on the cluster, for example one started before the window was closed, and follows its log. After a passed connection test, the window also tells you if a run is active. |
 | **Stop the run** | Asks the cluster to end the run (the whole run, not only its launcher). Jobs already submitted are not cancelled. |
 | **Download results…** | Lists the results of the selected system on the cluster and lets you choose what to bring back (see *Download results*). |
 
 **Synchronisation.** The input and output files in `Computations/<system>/` are the source of truth: the system file only records what SCOPE read from them, and SCOPE reading the same files (same version, same inputs) registers the same results again. So a system can be worked on in several places as long as those files are kept in step, and copying the `.npy` alone is not enough. Different branches, or different workflows (sources), can run on different clusters. Jobs of one workflow should run in one place: later jobs read the states earlier ones write. **Upload** and **Download results…** warn when the two sides differ.
 
-A run started from here is detached: it has its own process and log on the cluster (in `<project>/logs/`), so it keeps going if you close the window, if the window crashes, or if the connection drops. Jobs already handed to the scheduler are never affected by the window. A second run of the same system is refused while one is active.
+A run started from here is detached: it has its own process and log on the cluster (in `logs/`, next to the environment file), so it keeps going if you close the window, if the window crashes, or if the connection drops. Jobs already handed to the scheduler are never affected by the window. A second run of the same system is refused while one is active.
 
 ### Download results
 
-**Download results…** brings the results of a cluster run back into the folders of the workspace shown: the files go to `<Computations>/<system>/`, exactly as they are under `<project>/Computations/<system>/` on the cluster. When a cluster run finishes, the window reminds you of this button.
+**Download results…** brings the results of a cluster run back into the folders of the workspace shown: the files go to `<Computations>/<system>/`, exactly as they are under `<system>/` in the environment's Computations folder on the cluster. When a cluster run finishes, the window reminds you of this button.
 
 1. The window lists the cluster folder of the system (read-only) and compares each file with the copy here.
 2. It ticks what is **new** or **changed** on the cluster. Heavy working files (wavefunctions, scratch, checkpoints) and files larger than the **size limit** (200 MB unless you change it) are listed but left unticked, so a file of several GB is never copied by accident.
@@ -632,10 +628,10 @@ An input file has four sections, each between `&name` and `/`.
 
 | Section | Common keys |
 |---|---|
-| `&environment` | `requested_procs`, `queue`, `time_limit` (minutes), `max_jobs`, `max_procs`, `method` |
+| `&environment` | `requested_procs`, `queue`, `time_limit` (minutes, or `2h`, `1d12h`, `2-12:00`…), `max_jobs`, `max_procs`, `method`, `job_priority` (`normal`, `low`, `lowest`) |
 | `&options` | `want_submit`, `ignore_submitted`, `overwrite_inputs` (`overwrite_outputs` is read but has no effect) |
 | `&job_data` | `branch`, `workflow`, `job`, `requisites`, `constrains`, `istate`, `fstate`, `job_setup` (`regular`, `rep_opt`, `findiff`) with `max_steps`, `energy_thres`, `findiff_displacement`, `findiff_units`; `save_wf`, `recovery`, `must_be_good` |
-| `&qc_data` | `software`, `comp_type`, `functional`. Gaussian: `basis`, `unrestricted`, `is_grimme`/`grimme_type`, `loose_opt`, `tight_opt`, `ultrafine_grid`, `fctype`, `recalc_steps`, `td_type`, `td_nstates`, `print_forces`. Quantum ESPRESSO: `pp_library`, `is_grimme`/`grimme_type`, `is_hubbard`, `uterm`, `version`, `elec_conv`, `elec_maxstep`, `mix_beta`, `mix_ndim`, `forc_conv`, `opt_maxstep`, `ion_dynamics`, `bfgs_ndim`, `trust_rad_ini`, `trust_rad_min`, `upscale`, `pressure`, `cell_dynamics`, `print_forces` |
+| `&qc_data` | `software`, `comp_type`, `functional`. Gaussian: `basis`, `unrestricted`, `is_grimme`/`grimme_type`, `loose_opt`, `tight_opt`, `ultrafine_grid`, `fctype`, `recalc_steps`, `opt_step_length` (MaxStep), `opt_maxstep` (MaxCycles), `td_type`, `td_nstates`, `print_forces`. Quantum ESPRESSO: `pp_library`, `is_grimme`/`grimme_type`, `is_hubbard`, `uterm`, `version`, `elec_conv`, `elec_maxstep`, `mix_beta`, `mix_ndim`, `forc_conv`, `opt_maxstep`, `ion_dynamics`, `bfgs_ndim`, `trust_rad_ini`, `trust_rad_min`, `upscale`, `pressure`, `cell_dynamics`, `print_forces` |
 
 The form has a field for each of these; the tooltips say what they do and SCOPE's default.
 

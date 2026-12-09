@@ -34,6 +34,8 @@ class Workspace:
         remote_root (str):  Project folder on the cluster, or ''.
         remote_env (str):   Cluster environment file, or ''.
         legacy (bool):      True for the workspace made from the settings of a version without workspaces.
+        remote_folders (dict): The Sources, Systems and Computations folders of the cluster environment as the last Test connection
+                            read them: {'env': the environment file they were read from, 'sources', 'systems', 'computations'}, or {}.
     """
     name:        str
     env_path:    str  = ""
@@ -42,6 +44,7 @@ class Workspace:
     remote_root: str  = ""
     remote_env:  str  = ""
     legacy:      bool = False
+    remote_folders: dict = field(default_factory=dict)
 
 def folder() -> str:
     from platformdirs import user_config_dir
@@ -142,16 +145,18 @@ def suggested_remote_root(ws: Workspace) -> str:
     """A project folder to propose on the cluster for a new workspace."""
     return "~/scope_projects/" + file_name(ws.name)[:-5]
 
-def sharing(name: str, host: str, root: str, profiles: dict, user: str="", port: str="") -> list:
-    """Other workspaces whose project on the cluster is the same folder of the same account (host, user, port): the same system run from two of them would collide."""
-    if not host or not root: return []
-    target = ((host, user, port), root.rstrip("/")); out = []
+def sharing(name: str, host: str, env: str, profiles: dict, user: str="", port: str="") -> list:
+    """Other workspaces that use the same cluster environment file of the same account (host, user, port): they share its Sources, Systems
+    and Computations folders, so a system run from one of them is the same system in the other (the cluster refuses a second run of it
+    while one is active, but results registered in one workspace reach the other only by downloading them)."""
+    if not host or not env: return []
+    target = ((host, user, port), env.rstrip("/")); out = []
     for other in list_names():
         if other == name: continue
         ws = load(other); prof = profiles.get(ws.profile) if ws else None
         if ws is None or prof is None: continue
-        other_root, _ = remote_fields(ws, prof)
-        if ((prof.host, prof.user, prof.port), other_root.rstrip("/")) == target: out.append(other)
+        _, other_env = remote_fields(ws, prof)
+        if ((prof.host, prof.user, prof.port), other_env.rstrip("/")) == target: out.append(other)
     return out
 
 EXPORT_FORMAT = "scope-gui-workspace"

@@ -79,27 +79,26 @@ def gen_g16_input(comp, debug: int=0):
             raise ValueError("G16_INPUT: basis", basis, f"not recognized. Implemented are {SUPPORTED_BASIS_NAMES}")
 
         ## 2.4-Jobtype
-        if comp_type == "opt" or comp_type == "opth" or comp_type == "opt&freq": 
-            if comp.qc_data.fctype == 'recalcfc':
-                if   loose_opt: commandline.append(f" opt=(RecalcFC={comp.qc_data.recalc_steps},cartesian,skipdihedral,loose)")
-                elif tight_opt: commandline.append(f" opt=(RecalcFC={comp.qc_data.recalc_steps},cartesian,skipdihedral,VeryTight)")
-                else:           commandline.append(f" opt=(RecalcFC={comp.qc_data.recalc_steps},cartesian,skipdihedral)")
-            elif comp.qc_data.fctype == 'calcall':
-                if   loose_opt: commandline.append(f" opt=(CalcAll,cartesian,skipdihedral,loose)")
-                elif tight_opt: commandline.append(f" opt=(CalcAll,cartesian,skipdihedral,VeryTight)")
-                else:           commandline.append(f" opt=(CalcAll,cartesian,skipdihedral)")
-            elif comp.qc_data.fctype == 'calcfc':
-                if   loose_opt: commandline.append(f" opt=(CalcFC,cartesian,skipdihedral,loose)")
-                elif tight_opt: commandline.append(f" opt=(CalcFC,cartesian,skipdihedral,VeryTight)")
-                else:           commandline.append(f" opt=(CalcFC,cartesian,skipdihedral)")
-        
-        elif comp_type == "ts":
-            if comp.qc_data.fctype == 'recalcfc':
-                commandline.append(f" opt=(TS,NoEigenTest,RecalcFC={comp.qc_data.recalc_steps},Cartesian,SkipDihedral,MaxCycles=300)")
-            elif comp.qc_data.fctype == 'calcall':
-                commandline.append(f" opt=(TS,NoEigenTest,CalcAll,Cartesian,SkipDihedral,MaxCycles=300)")
-            elif comp.qc_data.fctype == 'calcfc':
-                commandline.append(f" opt=(TS,NoEigenTest,CalcFC,Cartesian,SkipDihedral,MaxCycles=300)")
+        if comp_type in ["opt","opth","opt&freq","ts"]:
+            fctype = comp.qc_data.fctype
+            if   fctype == 'recalcfc': fc_option = f"RecalcFC={comp.qc_data.recalc_steps}"
+            elif fctype == 'calcall':  fc_option = "CalcAll"
+            elif fctype == 'calcfc':   fc_option = "CalcFC"
+            else:                      fc_option = None
+
+            if fc_option is not None:
+                if comp_type == "ts":
+                    opt_options = ["TS","NoEigenTest",fc_option,"Cartesian","SkipDihedral"]
+                else:
+                    opt_options = [fc_option,"cartesian","skipdihedral"]
+                    if   loose_opt: opt_options.append("loose")
+                    elif tight_opt: opt_options.append("VeryTight")
+
+                step_length = getattr(comp.qc_data,'opt_step_length',None)
+                max_cycles  = getattr(comp.qc_data,'opt_maxstep',300 if comp_type == 'ts' else None)
+                if step_length is not None: opt_options.append(f"MaxStep={step_length}")
+                if max_cycles is not None:  opt_options.append(f"MaxCycles={max_cycles}")
+                commandline.append(f" opt=({','.join(opt_options)})")
 
         elif comp_type == "opt&freq" or comp_type == "ts&freq" or comp_type == "freq": 
             commandline.append(" freq(hpmodes)")
@@ -166,7 +165,8 @@ def gen_g16_subfile(comp: object, queue: object, module: str, procs: int=1, save
     SIGKILL cannot be handled.
     """
     import shlex
-    from scope.utils.core_tools import gen_run_block, gen_sge_time_directives, gen_slurm_time_directives
+    from scope.submission import gen_job_priority_directive, gen_run_block, gen_sge_time_directives, gen_slurm_time_directives
+    priority_directive = gen_job_priority_directive(queue._environment)
     warning_signal = 'USR1'
     stderr_path = shlex.quote(os.path.abspath(os.path.join(comp.path, comp.name+'.stderr')))
     stdout_path = shlex.quote(os.path.abspath(os.path.join(comp.path, comp.name+'.stdout')))
@@ -188,6 +188,7 @@ def gen_g16_subfile(comp: object, queue: object, module: str, procs: int=1, save
             print(f"#SBATCH -e {stderr_path}", file=sub)
             print(f"#SBATCH -o {stdout_path}", file=sub)
             print(f"#SBATCH -p {queue.name}", file=sub)
+            if priority_directive: print(priority_directive, file=sub)
             print(f"#SBATCH --nodes=1", file=sub)
             print(f"#SBATCH --ntasks={procs}", file=sub)
             print(gen_slurm_time_directives(queue), file=sub)
@@ -201,6 +202,7 @@ def gen_g16_subfile(comp: object, queue: object, module: str, procs: int=1, save
             print(f"#$ -o {stdout_path}", file=sub)
             print(f"#$ -e {stderr_path}", file=sub)
             print(f"#$ -q {queue.name}" , file=sub)
+            if priority_directive: print(priority_directive, file=sub)
             print(f"#$ -pe smp {procs}", file=sub)
             print(f"#$ -cwd", file=sub)
             time_directives, warning_signal = gen_sge_time_directives(queue, debug=max(debug-1,0))

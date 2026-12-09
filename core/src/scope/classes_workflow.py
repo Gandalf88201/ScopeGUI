@@ -144,8 +144,7 @@ class Branch(object):
 
         Updates and returns self.status; absent markers mean 'active'.
         """
-        # There is an alternative to this function that does not require loading the system and branch. 
-        # It is in Utils/Run_Job.py as get_status()
+        # scope.run_task.get_status() reads markers before the System is loaded.
         system_path = self._system.system_path
         if   os.path.isfile(f"{system_path}{self.name}_TERMINATED"):     self.status = "terminated"
         elif os.path.isfile(f"{system_path}{self.name}_FINISHED"):       self.status = "finished"
@@ -693,12 +692,10 @@ class Job(object):
             if qc_data.software != 'qe' or qc_data.comp_type != 'scf' or self.source.object_type != 'cell': 
                 raise ValueError("FINDIFF: Use a periodic source with software=qe and comp_type=scf")
 
-            # Finds State and checks that it has coordinates and cell vectors. Also checks that istate and fstate differ.
+            # Finds the fixed geometry and cell used for the reference and all displacements.
             found, initial_state = find_state(self.source, self.istate)
             if not found or not hasattr(initial_state,'coord') or not hasattr(initial_state,'cell_vector'): 
                 raise ValueError("FINDIFF: Reference State requires coordinates and cell vectors")
-            if self.istate == self.fstate: 
-                raise ValueError("FINDIFF: Reference and final States must differ")
 
             # Defines and takes default parameters for the job, in case they are not specified in the input. 
             step  = getattr(self.job_data,'findiff_displacement',0.01)
@@ -709,24 +706,25 @@ class Job(object):
             geoms.append(np.array(initial_state.coord,dtype=float,copy=True))
             names.append('ref')
             prefix = f"findiff_{self._workflow._branch.name}_{self._workflow.name}_{self.name}"
+            state_names = [prefix+'_ref' if name == 'ref' else prefix+name for name in names]
+            if self.istate == self.fstate and self.istate in state_names:
+                raise ValueError(f"FINDIFF: Shared State {self.istate!r} is reserved for an SCF of this Job")
             os.makedirs(self.path, exist_ok=True)
-            for geo, keyword in zip(geoms, names):
-                state_name = prefix+'_ref' if keyword == 'ref' else prefix+keyword
+            for geo, keyword, state_name in zip(geoms, names, state_names):
                 exists, displ_state = find_state(self.source, state_name)
                 if exists:
                     condition1 = list(displ_state.labels) == list(initial_state.labels)                              # Checks that the labels are the same
                     condition2 = np.allclose(displ_state.coord, geo, rtol=0, atol=1e-12)                             # Checks that the coordinates are the same
                     condition3 = np.allclose(displ_state.cell_vector, initial_state.cell_vector, rtol=0, atol=1e-12) # Checks that the cell vectors are the same
                     matches = condition1 and condition2 and condition3
-                    if not matches: raise ValueError("FINDIFF: Reference geometry or step changed; use a new Job and final State for a new batch of displacements")
+                    if not matches: raise ValueError("FINDIFF: Reference geometry or step changed; use a new Job for a new batch of displacements")
                 else:
                     displ_state = self.source.add_state(state_name)
                     displ_state.set_geometry(list(initial_state.labels), geo)
                     displ_state.set_cell(deepcopy(initial_state.cell_vector), deepcopy(initial_state.cell_param))
                     self._workflow._branch._system.should_save = True
 
-                # For each displaced geometry, we create a new computation with the same QC data, but with the displaced geometry as the initial state. 
-                # The final state remains the same as specified in the job_data.
+                # Each SCF reads and writes its own State, including the undisplaced reference SCF.
                 exists, new_comp = self.find_computation(keyword=keyword)
                 if not exists:
                     displaced_qc = deepcopy(qc_data)
@@ -795,6 +793,7 @@ class Job(object):
         """Adds a correction step by displacing the State along its imaginary modes.
 
         Reads mode vectors from the supplied frequency output when available.
+        Each Gaussian optimization uses the settings for its correction cycle.
         Later steps also create the matching frequency computation. Returns a
         report when imaginary modes remain at the cycle limit, or an empty string.
         """
@@ -843,6 +842,10 @@ class Job(object):
         new_qc = deepcopy(qc_data)
         new_qc._mod_attr('istate',displaced_name)
         new_qc._mod_attr('fstate',self.fstate)
+        if new_qc.software == 'g16' and new_qc.comp_type == 'opt':
+            from scope.software.gaussian.g16_recovery import get_g16_minimum_search_settings
+            for setting,value in get_g16_minimum_search_settings(step).items():
+                new_qc._mod_attr(setting,value)
         new_comp = self.add_computation(new_qc, step=step, debug=max(debug-1,0))
         new_comp.origin = 'find_minimum'
         new_comp.set_name()
@@ -1279,35 +1282,47 @@ class Computation(object):
         return False
 
     def update_qc_data(self, old_qc_data, new_qc_data, debug: int=0):
-        """Applies incoming QC settings while retaining generated computation settings.
+        """Updates and returns this Computation's QC settings.
 
-        Incoming values, including defaults, take precedence; old settings
-        fill missing names. State names assigned by the Job setup or a
-        continuation remain fixed, as do finite-difference force requests.
-        Recovery runs retain their QE mixing/iteration settings or
-        Gaussian force-constant method. Changed settings mark the System for
-        saving. Returns the effective qc_data.
+        Uses new_qc_data and fills missing fields from old_qc_data. Keeps the
+        assigned State names and any settings required by job_setup. When
+        self.is_update is True, it also keeps the settings chosen for the retry.
         """
         ## Updates qc_data
         self.qc_data          = new_qc_data
         self.software         = new_qc_data.software
+
         ## Retains old settings only when absent from the incoming data.
         self.qc_data         += old_qc_data
+
         # Job setup and continuation creation assign each computation's States.
         for setting in ['istate','fstate']:
             if hasattr(old_qc_data,setting): self.qc_data._mod_attr(setting,getattr(old_qc_data,setting))
+
         # Finite-difference computations always request forces from an SCF.
         if self._job.job_setup == 'findiff':
             self.qc_data._mod_attr('print_forces',old_qc_data.print_forces)
             self.qc_data._mod_attr('comp_type', 'scf')
         self.type             = self.qc_data.comp_type
-        ## Exceptions
+
+        # Restores stored recovery settings after merging the incoming QC settings.
+        keep_settings = set()
         if self.is_update and self.software == 'qe':
-            for setting in ["mix_beta", "mix_mode", "mix_ndim", "elec_maxstep"]:
-                if hasattr(old_qc_data,setting): self.qc_data._mod_attr(setting,getattr(old_qc_data,setting))
-        elif self.is_update and self.software == 'g16' and hasattr(old_qc_data,'fctype'):
-            self.qc_data._mod_attr('fctype',old_qc_data.fctype)
-        if self.qc_data != old_qc_data: self._job._workflow._branch._system.should_save = True
+            keep_settings = {'mix_beta','mix_mode','mix_ndim','elec_maxstep'}
+        elif self.software == 'g16':
+            if self.is_update: keep_settings.add('fctype')
+            if self.type == 'opt' and self._job.job_setup == 'find_minimum':
+                from scope.software.gaussian.g16_recovery import get_g16_minimum_search_settings
+                # The cycle also applies to its first run, which has is_update=False.
+                keep_settings.update(get_g16_minimum_search_settings(self.step))
+        for setting in keep_settings:
+            if hasattr(old_qc_data,setting): self.qc_data._mod_attr(setting,getattr(old_qc_data,setting))
+
+        # If changes were made to qc_data, the parent System is marked for saving.
+        if self.qc_data != old_qc_data: 
+            self._job._workflow._branch._system.should_save = True
+
+        # Returns the updated qc_data
         return self.qc_data
 
     ##################################
@@ -1591,6 +1606,39 @@ class Computation(object):
         else:                      to_print += f' Has OUTPUT            = NO\n'
         to_print += '\n'
         return to_print
+
+def get_attempt_number(comp: object, origin: str, debug: int=0) -> int:
+    """Returns the next recovery attempt number for an origin in a continuation chain.
+
+    Counts matching origins in comp._job.computations with the same keyword
+    and step and run_number <= comp.run_number. Includes the current
+    Computation when its origin matches. Untagged Computations do not count.
+    This is logical creation order, not submission or execution chronology;
+    resubmitting a Computation does not consume another attempt.
+
+    Parameters:
+        comp (object): Current Computation, attached to its Job.
+        origin (str): Recovery identifier, such as 'g16_ts_recovery_standard'.
+        debug (int): Verbosity level.
+
+    Returns:
+        int: One plus the matching count; 1 identifies the first recovery attempt.
+    """
+    attempt_number = 1
+    for candidate in comp._job.computations:
+        # Computations without origin
+        if getattr(candidate,'origin',None) != origin:
+            continue
+        # Computations with other keywords or step numbers
+        if candidate.keyword != comp.keyword or candidate.step != comp.step:
+            continue
+        # Computations with a later run_number
+        if candidate.run_number > comp.run_number:
+            continue
+        attempt_number += 1
+    if debug > 0: print(f'GET_ATTEMPT_NUMBER: {origin}: next attempt {attempt_number}, step={comp.step}, keyword={comp.keyword!r}')
+    return attempt_number
+
 
 ##############################################################
 ### FILENAME Class to facilitate controling the file names ###

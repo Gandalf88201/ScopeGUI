@@ -17,6 +17,11 @@ from scope.gui import backend, remote, theme
 from scope.gui.theme import set_kind
 from scope.gui.tasks import Task
 
+ENV_MISSING_NOTE = ("The last test found no SCOPE environment at this path. Give the path of an environment file you already use on the cluster, "
+                    "or make one there: log in from a terminal ({login}), activate SCOPE's Python environment, and run  scope config -n NAME  — "
+                    "it asks where Sources, Systems and Computations go (any names, any place) and writes scope_env_NAME.npy in the current folder. "
+                    "Then put that path here and press Test connection.")
+
 class LoginDialog(QDialog):
     """One question of ssh (a password or a verification code), shown with what ssh said just before it. The answer is read once and not kept."""
     def __init__(self, parent, host: str, context: str, prompt: str):
@@ -71,8 +76,13 @@ class RemoteTab(QWidget):
         self.user.setPlaceholderText("your login name on the cluster  (empty: the one in ~/.ssh/config, or this computer's)")
         self.port.setPlaceholderText("22"); self.port.setToolTip("SSH port. Leave empty for the usual 22 (or the one in ~/.ssh/config); some clusters use another, for instance 2122.")
         self.scope_bin.setPlaceholderText("~/miniconda3/envs/scope/bin/scope  (or the full /home/you/... path)"); self.activate.setPlaceholderText("optional, only if the path above is empty")
-        self.root.setPlaceholderText("~/scope_project  (a folder on the cluster; it need not exist yet)"); self.env_file.setPlaceholderText("/home/you/scope_project/scope_env_cluster.npy")
+        self.root.setParent(self); self.root.hide()                         ## legacy: the project folder of older versions, kept with the workspace but no longer shown
+        self.env_file.setPlaceholderText("~/scope_env_cluster.npy  (the file `scope config` made on the cluster)")
+        self.env_file.setToolTip("The SCOPE environment file on the cluster. It says where the Sources, Systems and Computations folders are (any names, anywhere):\n"
+                                 "Test connection reads them, and Upload, Run and Download use them. Make one on the cluster with  scope config -n NAME,  or use one you already have.")
         self.loading_project, self.shared = False, []
+        self.folders = {}                                                    ## the cluster environment's folders, as the last test read them (remote.folders_from_probe)
+        self.folders_note = QLabel(); self.folders_note.setWordWrap(True); self.folders_note.setObjectName("pagesub"); self.folders_note.setTextInteractionFlags(Qt.TextSelectableByMouse)
         ## connection: the state of the shared SSH connection and the buttons that open and close it
         self.conn_badge = QLabel(); self.connect_btn, self.disconnect_btn = QPushButton("Connect…"), QPushButton("Disconnect")
         self.terminal_btn, self.test_btn = QPushButton("Terminal command…"), QPushButton("Test connection"); self.connect_btn.setProperty("primary", True)
@@ -141,11 +151,10 @@ class RemoteTab(QWidget):
 
         ## 2 · this workspace's project on the cluster
         project, jl = card("2 · Project on the cluster  (this workspace)")
-        prow = QHBoxLayout(); prow.setSpacing(12); prow.addLayout(field("Project folder on the cluster", self.root), 1); prow.addLayout(field("Cluster environment file", self.env_file), 1); jl.addLayout(prow); jl.addWidget(self.hint)
-        self.setup_btn = QPushButton("Set up this folder…"); self.setup_btn.setProperty("primary", True); self.setup_btn.hide()
-        self.setup_btn.setToolTip("Makes the project folder ready on the cluster: its Sources, Systems and Computations folders and an environment file that uses them\n(queues and modules copied from an environment that already works). It shows what it would do first; nothing changes before Apply.")
-        self.setup_note = QLabel("The last test found that this project folder is not set up for SCOPE yet (environment file missing, or its folders are elsewhere)."); self.setup_note.setWordWrap(True); self.setup_note.hide(); set_kind(self.setup_note, "warn")
-        srow = QHBoxLayout(); srow.addWidget(self.setup_note, 1); srow.addWidget(self.setup_btn); jl.addLayout(srow)
+        jl.addLayout(field("Cluster environment file  (it says where Sources, Systems and Computations are)", self.env_file))
+        jl.addWidget(self.folders_note); jl.addWidget(self.hint)
+        self.setup_note = QLabel(ENV_MISSING_NOTE.format(login="ssh …")); self.setup_note.setWordWrap(True); self.setup_note.hide(); set_kind(self.setup_note, "warn")
+        self.setup_note.setTextInteractionFlags(Qt.TextSelectableByMouse); jl.addWidget(self.setup_note)
 
         ## 3 · transfer and run
         work, wl = card("3 · Transfer and run")
@@ -167,10 +176,10 @@ class RemoteTab(QWidget):
         self.log.setMinimumHeight(160); self.table.setMinimumHeight(120)
         self.status.setObjectName("statusline")                                    ## the result of the last button, at the top of the page so it is always in view
         lay = QVBoxLayout(self); lay.setSpacing(12); lay.addWidget(intro); lay.addWidget(self.status); lay.addWidget(conn); lay.addWidget(project); lay.addWidget(work, 1)
-        chain = (self.chooser, self.edit_btn, self.new_btn, self.delete_btn, self.connect_btn, self.disconnect_btn, self.test_btn, self.name, self.host, self.user, self.port, self.scope_bin, self.adv_btn, self.activate, self.terminal_btn, self.save_btn, self.root, self.env_file)
+        chain = (self.chooser, self.edit_btn, self.new_btn, self.delete_btn, self.connect_btn, self.disconnect_btn, self.test_btn, self.name, self.host, self.user, self.port, self.scope_bin, self.adv_btn, self.activate, self.terminal_btn, self.save_btn, self.env_file)
         for a, b in zip(chain, chain[1:]): QWidget.setTabOrder(a, b)
 
-        for edit in (self.name, self.user, self.port, self.scope_bin, self.activate, self.root, self.env_file): edit.textChanged.connect(self.update_hint)
+        for edit in (self.name, self.user, self.port, self.scope_bin, self.activate, self.env_file): edit.textChanged.connect(self.update_hint)
         for edit in (self.root, self.env_file): edit.textChanged.connect(self.project_edited)
         for edit in (self.user, self.port): edit.textChanged.connect(lambda _=None: self.refresh_timer.start())              ## another account is another shared connection
         self.host.editTextChanged.connect(self.update_hint); self.host.editTextChanged.connect(lambda _=None: self.refresh_timer.start()); self.host.lineEdit().editingFinished.connect(self.split_host)
@@ -179,7 +188,7 @@ class RemoteTab(QWidget):
         self.terminal_btn.clicked.connect(self.show_terminal_command); self.test_btn.clicked.connect(self.test_connection)
         self.pre_up.clicked.connect(lambda: self.upload(preview=True)); self.up.clicked.connect(lambda: self.upload(preview=False)); self.run_btn.clicked.connect(self.run_remote)
         self.watch_btn.clicked.connect(self.watch_runs); self.unwatch_btn.clicked.connect(self.stop_watching); self.stopcl_btn.clicked.connect(self.stop_cluster_run)
-        self.down.clicked.connect(lambda: self.open_download()); self.setup_btn.clicked.connect(self.open_setup)
+        self.down.clicked.connect(lambda: self.open_download())
         session.systemsChanged.connect(self.refresh_systems); session.envChanged.connect(self.refresh_systems); session.inputsChanged.connect(self.update_review); theme.on_change(self.render_checks); theme.on_change(self.render_lights)
         self.reload_chooser(); self.refresh_systems(); self.update_hint(); self.render_lights(); self.update_connection_buttons()
 
@@ -216,33 +225,29 @@ class RemoteTab(QWidget):
         else: self.chooser.setCurrentIndex(-1)
         self.chooser.blockSignals(False); self.choose(name if name in self.profiles else "")
 
-    def set_project(self, root: str, env: str, suggestion: str="") -> None:
-        """Shows the project on the cluster of the workspace (without saving anything back)."""
+    def set_project(self, root: str, env: str, suggestion: str="", folders: "dict | None"=None) -> None:
+        """Shows the project on the cluster of the workspace (without saving anything back). `folders`: the environment's folders the
+        workspace remembers from its last test (workspaces.Workspace.remote_folders)."""
         self.loading_project = True
+        self.folders = dict(folders or {})
         self.root.setText(root); self.env_file.setText(env)
-        self.root.setPlaceholderText(f"{suggestion}  (a folder on the cluster; it need not exist yet)" if suggestion else "~/scope_project  (a folder on the cluster; it need not exist yet)")
         self.loading_project = False; self.update_hint()
 
     def set_shared(self, names: list) -> None:
-        """Other workspaces that use the same project folder on the same cluster (shown as a warning)."""
+        """Other workspaces that use the same cluster environment file on the same cluster (shown as a warning)."""
         self.shared = list(names); self.update_hint()
 
     def project(self) -> tuple:
         return self.root.text().strip(), self.env_file.text().strip()
 
     def project_edited(self) -> None:
-        self.show_setup(False)                                              ## the last test was about the old folder
+        self.show_setup(False)                                              ## the last test was about the old file
         if not self.loading_project: self.projectChanged.emit()
 
     def show_setup(self, on: bool) -> None:
-        self.setup_btn.setVisible(on); self.setup_note.setVisible(on)
-
-    def open_setup(self) -> None:
-        """Set up this folder…: a preview of what the cluster would do, then Apply (see project_setup_view)."""
-        p = self.valid_profile()
-        if not p: return
-        from scope.gui.project_setup_view import ProjectSetupDialog
-        ProjectSetupDialog(self, p, self.probe).exec()
+        """Shows how to get a cluster environment, when the last test found none at the path given (see remote.needs_project_setup)."""
+        if on: self.setup_note.setText(ENV_MISSING_NOTE.format(login=remote.ssh_display(self.current())))
+        self.setup_note.setVisible(on)
 
     def new_profile(self) -> None:
         self.chooser.blockSignals(True); self.chooser.setCurrentIndex(-1); self.chooser.blockSignals(False); self.choose("")
@@ -253,14 +258,22 @@ class RemoteTab(QWidget):
         if problems: self.hint.setText("To complete the profile and the project:\n" + "\n".join(f"  • {remote.FIELD_LABELS[k]}: {v}" for k, v in problems.items())); set_kind(self.hint, "warn")
         else: self.hint.setText("✓ The connection and the project are complete. Save the profile, then Test connection."); set_kind(self.hint, "ok")
         if self.shared:
-            self.hint.setText(self.hint.text() + f"\n⚠ The same project folder on this cluster is used by workspace(s): {', '.join(self.shared)}. Do not run the same system from both: the cluster refuses a second run of a system that is running, but results registered in one workspace are not seen by the other until you download them.")
+            self.hint.setText(self.hint.text() + f"\n⚠ The same cluster environment (so the same Sources, Systems and Computations folders) is used by workspace(s): {', '.join(self.shared)}. Do not run the same system from both: the cluster refuses a second run of a system that is running, but results registered in one workspace are not seen by the other until you download them.")
             set_kind(self.hint, "warn")
-        root = self.root.text().strip()
-        self.env_file.setPlaceholderText((root.rstrip("/") + "/scope_env_<name>.npy") if root else "~/scope_project/scope_env_cluster.npy")
+        self.update_folders_note()
+
+    def update_folders_note(self) -> None:
+        """Where the cluster environment keeps sources, systems and calculations: SCOPE uses its folders, whatever their names."""
+        p = self.current()
+        if remote.known_folders(p):
+            self.folders_note.setText("Folders of this environment (read by the last test; SCOPE and Upload use them):  "
+                                      + "   ·   ".join(f"{label} {remote.cluster_dir(p, k)}" for k, label in remote.FOLDER_KINDS))
+        else: self.folders_note.setText("The Sources, Systems and Computations folders are read from the cluster environment file: press Test connection.")
 
     def current(self) -> "remote.Profile":
-        return remote.Profile(self.name.text().strip(), self.host.currentText().strip(), self.scope_bin.text().strip(), self.activate.text().strip(), self.root.text().strip(), self.env_file.text().strip(),
-                              user=self.user.text().strip(), port=self.port.text().strip())
+        env = self.env_file.text().strip()
+        return remote.Profile(self.name.text().strip(), self.host.currentText().strip(), self.scope_bin.text().strip(), self.activate.text().strip(), self.root.text().strip(), env,
+                              user=self.user.text().strip(), port=self.port.text().strip(), **remote.folders_of(env, self.folders))
 
     def save_profile(self) -> bool:
         """Saves the connection (name, host, user, port, how to start scope). The project fields are saved with the workspace, not in the profile."""
@@ -385,7 +398,7 @@ class RemoteTab(QWidget):
             result = remote.run_script(p, remote.probe_script(p), timeout=90)
             from scope.gui import updates
             probe = remote.parse_probe(result.stdout)
-            return remote.evaluate_probe(p, result, getattr(scope, "__version__", ""), updates.local_commit()), remote.lights_from_probe(probe), probe
+            return remote.evaluate_probe(p, result, getattr(scope, "__version__", ""), updates.local_commit()), remote.lights_from_probe(probe), probe, p.remote_env
         self.background(work, self.show_checks, f"Testing {p.host}…")
 
     def render_lights(self) -> None:
@@ -398,13 +411,17 @@ class RemoteTab(QWidget):
 
     def show_checks(self, outcome) -> None:
         checks, self.lights = outcome[:2]; self.probe = outcome[2] if len(outcome) > 2 else {}; self.checked_at = time.strftime("%H:%M:%S"); self.render_lights(); self.update_review()
+        read = remote.folders_from_probe(outcome[3] if len(outcome) > 3 else self.env_file.text().strip(), self.probe)
+        if read and read != self.folders:                                    ## the environment names its folders: remember them with the workspace
+            self.folders = read; self.update_folders_note()
+            if not self.loading_project: self.projectChanged.emit()
         self.checks = checks; self.render_checks(); self.details_btn.setVisible(bool(checks))
         self.details_btn.setChecked(any(c.status != "ok" for c in checks))       ## open when something needs a look
         failed = [c for c in checks if c.status == "fail"]; warned = [c for c in checks if c.status == "warn"]
         self.session.mark("cluster", not failed and bool(checks)); self.show_setup(remote.needs_project_setup(checks, self.probe))
         if not failed and checks: self.announce_runs()
         self.status.setText(("Connection test passed." + (f" {len(warned)} warning(s)." if warned else "") if not failed else f"Connection test failed: {len(failed)} problem(s). Fix them and test again.")
-                            + (" Set up this folder… (card 2) can fix the project folder." if self.setup_btn.isVisibleTo(self) else ""))
+                            + (" No usable environment file: see card 2." if self.setup_note.isVisibleTo(self) else ""))
         self.refresh_connection()
 
     def render_checks(self) -> None:
@@ -436,6 +453,9 @@ class RemoteTab(QWidget):
         p = self.valid_profile()
         if not p: return None
         if not self.session.info or not self.system.currentText(): QMessageBox.information(self, "Choose a system", "Create an environment and import a system first (steps 1 and 2)."); return None
+        if not remote.known_folders(p):
+            QMessageBox.information(self, "Test the connection first", "Press Test connection first: it reads, from the cluster environment file, the Sources, Systems and Computations "
+                                    "folders that SCOPE uses on the cluster (whatever their names), so files go where SCOPE looks for them."); return None
         return p, self.session.info, self.system.currentText()
 
     def unique_inputs(self, paths: list) -> bool:
@@ -479,11 +499,12 @@ class RemoteTab(QWidget):
             if check and check.only_here: self.log.appendPlainText("    " + "\n    ".join(check.only_here[:40]) + (f"\n    … and {len(check.only_here) - 40} more" if len(check.only_here) > 40 else ""))
             self.status.setText(f"Preview: {n} change(s)" + (f", {len(check.only_here)} calculation file(s) only here" if check and check.only_here else "") + ". Nothing was copied.")
             if preview or (n == 0 and not (check and check.only_here)): return
-            text = f"Copy {n} change(s) to {p.host}:{p.remote_root}?\n\nSystem '{system}' and {len(inputs)} input file(s). Existing files with the same name are replaced; nothing is deleted."
+            text = (f"Copy {n} change(s) to {p.host}?\n\nSystem '{system}' into {remote.system_dir(p, 'systems', system)}, its sources into {remote.system_dir(p, 'sources', system)}, "
+                    f"and {len(inputs)} input file(s) into {remote.work_dir(p)}/inputs. Existing files with the same name are replaced; nothing is deleted.")
             if warnings: text += "\n\nCheck first:\n• " + "\n• ".join(warnings)
             if QMessageBox.question(self, "Upload", text) != QMessageBox.Yes: return
             files = check.only_here if check and check.only_here and QMessageBox.question(self, "Upload the calculation files too?",
-                        f"Also copy the {len(check.only_here)} input and output file(s) that are only here (or newer here) into Computations/{system} on the cluster?\n\n"
+                        f"Also copy the {len(check.only_here)} input and output file(s) that are only here (or newer here) into {remote.system_dir(p, 'computations', system)} on the cluster?\n\n"
                         "Recommended: the cluster's SCOPE reads, continues and checks calculations from these files; the system file alone is not enough.") == QMessageBox.Yes else []
             def copy():
                 out = remote.sync(items, dry_run=False, p=p)
@@ -513,7 +534,7 @@ class RemoteTab(QWidget):
         if not self.unique_inputs([r.path for r in valid]): return
         submit = [r for r in valid if r.want_submit]
         note = (f"\n\n{len(submit)} input file(s) have want_submit = True: jobs WILL be submitted to the scheduler and use computing time." if submit else "\n\nNo input file asks to submit.")
-        if self.shared: note += f"\n\nThis project folder is also used by workspace(s): {', '.join(self.shared)}."
+        if self.shared: note += f"\n\nThis cluster environment is also used by workspace(s): {', '.join(self.shared)}."
         missing = remote.unavailable_software(self.lights, valid)
         if missing: note += "\n\nWARNING from the last connection test:\n" + "\n".join(missing)
         self.update_review()
@@ -522,9 +543,9 @@ class RemoteTab(QWidget):
         if checks: note += "\n\nCharge and spin (of this computer's system file, as uploaded):\n• " + "\n• ".join(checks[:6]) + ("\n• …" if len(checks) > 6 else "")
         keep = ("\n\nKeep going until every job is done: the run stays on the cluster. After each `scope run` it waits for this system's jobs to leave the queue "
                 f"(it looks every {remote.KEEP_GOING_POLL // 60} minutes) and runs again, until no job is left; at most {remote.KEEP_GOING_ROUNDS} runs. Stop ends it.") if self.keep_going.isChecked() else ""
-        if QMessageBox.question(self, "Run on the cluster", f"Start `scope run` for '{system}' on {p.host}, with the files uploaded in {p.remote_root}/inputs.\n\nThe run is detached: it keeps going on the cluster if you close this window or lose the connection.{keep}{note}") != QMessageBox.Yes: return
-        script = remote.detached_run_script(p, system, [f"{p.remote_root.rstrip('/')}/inputs/{os.path.basename(r.path)}" for r in valid], check_files=True, keep_going=self.keep_going.isChecked())
-        self.log.appendPlainText(f"\n$ {remote.ssh_display(p)}  (start `scope set_path` and `scope run` for {system}, detached)\n")
+        if QMessageBox.question(self, "Run on the cluster", f"Start `scope run` for '{system}' on {p.host}, with the files uploaded in {remote.work_dir(p)}/inputs.\n\nThe run is detached: it keeps going on the cluster if you close this window or lose the connection.{keep}{note}") != QMessageBox.Yes: return
+        script = remote.detached_run_script(p, system, [f"{remote.work_dir(p)}/inputs/{os.path.basename(r.path)}" for r in valid], check_files=True, keep_going=self.keep_going.isChecked())
+        self.log.appendPlainText(f"\n$ {remote.ssh_display(p)}  (start `scope set_path --from_env` and `scope run` for {system}, detached)\n")
         self.background(lambda: remote.run_script(p, script, timeout=60), lambda res: self.started(p, system, res), f"Starting the run on {p.host}…")
 
     def started(self, p: "remote.Profile", system: str, res: "remote.Result") -> None:
@@ -532,13 +553,11 @@ class RemoteTab(QWidget):
         if not info: self.log.appendPlainText("Could not start the run: " + (res.stderr.strip() or res.stdout.strip() or f"exit code {res.returncode}")); self.status.setText("The run did not start." + self.reconnect_hint(res)); return
         if info["state"] == "missing":                                      ## checked on the cluster before starting: nothing was started
             elsewhere = [path for kind, path in info["files"] if kind == "envdir"]
-            if elsewhere:                                                   ## the environment of another project folder: uploading again would not help
-                root = p.remote_root.rstrip("/")
-                self.log.appendPlainText(f"Not started: the cluster environment file {p.remote_env} keeps its systems in {elsewhere[0]}, but this workspace's project folder is {root}, "
-                                         f"where Upload puts them ({root}/Systems). `scope set_path` would not find the system.\n"
-                                         f"Fix it in card 2: choose the environment file of {root} (if it has none, create one there on the cluster with `scope config -n <name>`), "
-                                         f"or set the project folder to the folder of that environment.")
-                self.status.setText(f"Not started: the environment file belongs to another project folder ({os.path.dirname(elsewhere[0].rstrip('/'))}). See the log; fix card 2, then Run."); set_kind(self.status, "warn"); return
+            if elsewhere:                                                   ## the environment changed since the folders were read: Upload used other folders
+                self.log.appendPlainText(f"Not started: the cluster environment file {p.remote_env} now keeps its systems in {elsewhere[0]}, but the last Test connection read "
+                                         f"{remote.cluster_dir(p, 'systems')}, where Upload put them. The environment file was changed or replaced since.\n"
+                                         "Press Test connection (it reads the folders again), then Upload and Run.")
+                self.status.setText("Not started: the cluster environment's folders changed since the last test. Press Test connection, then Upload and Run."); set_kind(self.status, "warn"); return
             system_gone = any(kind == "system" for kind, _ in info["files"]); inputs_gone = [path for kind, path in info["files"] if kind == "input"]
             what = " and ".join(([f"the system file of '{system}'"] if system_gone else []) + ([f"{len(inputs_gone)} input file(s)"] if inputs_gone else []))
             self.log.appendPlainText(f"Not started: {what} not on the cluster yet:\n" + "\n".join(f"  {path}" for _, path in info["files"]) + "\nPress Upload (it copies the system file and the input files), then Run.")
@@ -591,7 +610,7 @@ class RemoteTab(QWidget):
         """A cluster run ended with exit code 0. `scope run` submits its jobs and ends, so look once (read-only) at the scheduler queue
         before saying the results can be downloaded. `attention`: SCOPE's MANUAL ATTENTION text of that run ('' when none)."""
         def done(found: dict) -> None:
-            jobs = remote.queued_jobs(found, p.remote_root, system)
+            jobs = remote.queued_jobs(found, remote.work_dir(p), system, remote.cluster_dir(p, "computations"))
             if attention and not jobs:                                      ## nothing waits in the queue: what SCOPE asks is the news
                 first = attention.splitlines()[0]
                 n = len([l for l in attention.splitlines() if l.strip()])
@@ -599,7 +618,7 @@ class RemoteTab(QWidget):
                 return
             ended_ok(found)
         def ended_ok(found: dict) -> None:
-            jobs = remote.queued_jobs(found, p.remote_root, system)
+            jobs = remote.queued_jobs(found, remote.work_dir(p), system, remote.cluster_dir(p, "computations"))
             if jobs:
                 note = f"SCOPE has ended, but {len(jobs)} job(s) of '{system}' are still in the scheduler queue ({remote.jobs_summary(jobs)})."
                 self.log.appendPlainText(note + " Wait for them, then run again: SCOPE collects their results and goes on. Runs → Refresh shows the queue.")
@@ -641,7 +660,7 @@ class RemoteTab(QWidget):
                 system, pid, log = next((a for a in found["active"] if a[0] == remote.pid_name(current)), found["active"][0])
                 self.begin_watch(p, system, log, f"Following the active run of '{system}' (process {pid}).")
             else:
-                jobs = remote.queued_jobs(found, p.remote_root, remote.pid_name(current)) if current else []
+                jobs = remote.queued_jobs(found, remote.work_dir(p), remote.pid_name(current), remote.cluster_dir(p, "computations")) if current else []
                 waiting = f"{len(jobs)} job(s) of '{current}' are still in the scheduler queue ({remote.jobs_summary(jobs)}): wait for them, then run again." if jobs else ""
                 unread = remote.unread_count(found, current) if current and not jobs and found.get("scheduler") not in ("error", "other") else 0
                 if unread: waiting = remote.unread_text(unread, current)

@@ -5,8 +5,9 @@ The hierarchy is: a System (one file, Systems/<system>/<system>.npy) holds Sourc
 is one Source inside one Branch; a job reads one State of its source (istate) and writes one (fstate).
 
 Charge and spin belong to the atoms in SCOPE: the total of a source is the sum of its atoms' values, and every state of the source
-uses that total. An .xyz carries neither, so an imported source starts with every atom at charge 0 and spin 0. That default is shown
-as a default until the user confirms or changes it (the source then carries gui_charge_spin = 'user').
+uses that total. An .xyz carries neither, so an imported source starts with every atom at charge 0 and spin 0 (an RDKit molecule brings its
+formal charges and radicals). Those values are shown as unconfirmed until the user confirms or changes them (the source then carries
+gui_charge_spin = 'user'). Sources come from XYZ files, cell2mol cells (with their .cif) or RDKit molecules: see FORMATS.
 
 Reading a system file loads a Python pickle: only files the user created or trusts are read (the same rule as the rest of the GUI).
 Every change goes through edit(): it refuses while a run of the system is active here, keeps a copy of the file first, and saves.
@@ -43,7 +44,8 @@ class SourceInfo:
         kind (str):          'molecule', 'cell', … (SCOPE's object_subtype).
         charge, spin (int):  Totals (sums of the atoms' values); spin is 2S (alpha minus beta), as SCOPE stores it. None if unknown.
         electrons (int):     Electrons of the neutral atoms (charge not applied).
-        origin (str):        'user' (set or confirmed in the GUI) or 'default' (what the import gave: every atom 0).
+        origin (str):        'user' (set or confirmed in the GUI) or 'default' (what the import gave: see default_note).
+        fmt (str):           The format the source was imported from (see FORMATS); 'xyz' for sources made before the GUI recorded it.
         branches (list):     Branches with a Workflow for this source.
     """
     name:      str
@@ -56,6 +58,7 @@ class SourceInfo:
     origin:    str
     states:    list = field(default_factory=list)
     branches:  list = field(default_factory=list)
+    fmt:       str  = "xyz"
 
     @property
     def multiplicity(self) -> "int | None":
@@ -116,7 +119,14 @@ def source_info(source: object, branches: list=()) -> SourceInfo:
                         len(getattr(st, "freqs_cm", None) or []), len(getattr(st, "computations", None) or []))
               for st in getattr(source, "states", []) or []]
     return SourceInfo(str(source.name), str(getattr(source, "object_subtype", "")), str(getattr(source, "formula", "")), len(getattr(source, "labels", []) or []),
-                      charge, spin, electrons_of(source), getattr(source, "gui_charge_spin", "default"), states, list(branches))
+                      charge, spin, electrons_of(source), getattr(source, "gui_charge_spin", "default"), states, list(branches),
+                      getattr(source, "gui_source_format", "cell2mol" if getattr(source, "object_type", "") == "cell" else "xyz"))
+
+def default_note(fmt: str) -> str:
+    """Where the charge and spin of a source come from while the user has not confirmed them."""
+    return {"xyz":      "SCOPE's import default: every atom has charge 0 and spin 0, because an .xyz file has neither.",
+            "rdkit":    "Read from the RDKit molecule: each atom's formal charge and radical electrons (2S = their number).",
+            "cell2mol": "As SCOPE imported the cell2mol cell."}.get(fmt, "What the import gave.")
 
 def tree_from(system: object) -> SystemTree:
     used = {}
@@ -222,49 +232,163 @@ def check_source_name(name: str) -> str:
     if not backend.SAFE_NAME.match(name): raise ValueError(f"'{name}' is not a safe source name. Use letters, digits, '_', '-' or '.', with no spaces (SCOPE builds file names from it).")
     return name
 
-def add_source_xyz(env: object, system: str, xyz_path: str, name: str, env_path: str="") -> str:
-    """Adds an .xyz file as a new Source of an existing System (not a new System). The file is copied to <Sources>/<system>/<name>.xyz.
-    The name is given explicitly (an .xyz called 'fe.hs.xyz' would otherwise be cut at the first dot). Returns the source name."""
+## The formats a source can come from. The user says which one (a file's extension proves nothing: a pickle can have any name).
+FORMATS = (("xyz",      "XYZ coordinates (.xyz text file)"),
+           ("cell2mol", "cell2mol cell (.gmol, a pickled Cell) with its .cif"),
+           ("rdkit",    "RDKit molecule (a pickled Mol)"))
+FORMAT_LABELS = dict(FORMATS)
+
+def guess_format(path: str) -> str:
+    """The format to propose first for a file (the user can change it)."""
+    ext = os.path.splitext(path)[1].lower()
+    return {".gmol": "cell2mol", ".xyz": "xyz", ".pkl": "rdkit", ".pickle": "rdkit"}.get(ext, "xyz")
+
+def matching_cif(gmol_path: str) -> str:
+    """The .cif next to a cell2mol file, as scope_sco expects it in the same folder ('' when there is not exactly one)."""
+    folder = os.path.dirname(os.path.abspath(gmol_path))
+    try: cifs = sorted(f for f in os.listdir(folder) if f.lower().endswith(".cif"))
+    except OSError: return ""
+    stem = os.path.splitext(os.path.basename(gmol_path))[0].lower().replace("cell_", "", 1)
+    same = [f for f in cifs if os.path.splitext(f)[0].lower() == stem]
+    return os.path.join(folder, (same or cifs)[0]) if len(same) == 1 or len(cifs) == 1 else ""
+
+def read_xyz_text(path: str) -> tuple:
+    """(labels, coordinates) of an XYZ file, read as SCOPE's read_xyz does (atom lines after the two header lines) but whatever the file's
+    extension (SCOPE's own reader insists on '.xyz'). A count on the first line must match the atoms read."""
+    name = os.path.basename(path)
+    try:
+        with open(path, encoding="utf-8") as fh: lines = fh.read().splitlines()
+    except (OSError, UnicodeDecodeError) as exc: raise ValueError(f"{name} cannot be read as an XYZ text file ({type(exc).__name__})") from None
+    labels, coord = [], []
+    for line in lines[2:]:
+        parts = line.split()
+        if len(parts) != 4: continue
+        try: coord.append([float(x) for x in parts[1:]]); labels.append(parts[0])
+        except ValueError: continue
+    if not labels: raise ValueError(f"No atoms could be read from {name} as an XYZ file (a count, a comment line, then 'Element x y z' lines)")
+    first = lines[0].strip() if lines else ""
+    if first.isdigit() and int(first) != len(labels): raise ValueError(f"{name}: the first line says {first} atoms, but {len(labels)} were read")
+    return labels, coord
+
+def read_xyz_source(path: str) -> object:
     from scope.classes_specie import Molecule
-    from scope.read_write import read_xyz
-    if not xyz_path.lower().endswith(".xyz"): raise ValueError("Only .xyz files can be added")
+    return Molecule(*read_xyz_text(path))
+
+def read_rdkit_source(path: str) -> tuple:
+    """A SCOPE Molecule from a pickled RDKit Mol, with the atoms' formal charges and radical electrons. Only labels and coordinates are
+    kept (no RDKit object goes into the system file, so SCOPE can load it on a cluster without RDKit). Returns (molecule, charges, spins)."""
+    from scope.classes_specie import Molecule
+    from scope.read_write import load_binary
+    name = os.path.basename(path)
+    try: from rdkit import Chem
+    except ImportError: raise ValueError("RDKit is not installed in the Python of this window, so an RDKit molecule cannot be read") from None
+    try: mol = load_binary(path)
+    except Exception as exc: raise ValueError(f"{name} cannot be read as a pickled RDKit molecule ({type(exc).__name__}: {exc})") from None
+    if isinstance(mol, (bytes, bytearray)):
+        try: mol = Chem.Mol(bytes(mol))
+        except Exception: pass
+    if not isinstance(mol, Chem.Mol): raise ValueError(f"{name} holds a {type(mol).__name__}, not an RDKit molecule (Mol)")
+    if mol.GetNumConformers() == 0: raise ValueError(f"{name}: the molecule has no 3D coordinates (no conformer). Make one first, for instance AllChem.EmbedMolecule(mol)")
+    mol.UpdatePropertyCache(strict=False)
+    if any(a.GetNumImplicitHs() for a in mol.GetAtoms()):
+        raise ValueError(f"{name}: some hydrogens are implicit (they have no coordinates). Add them first: Chem.AddHs(mol, addCoords=True)")
+    labels = [a.GetSymbol() for a in mol.GetAtoms()]
+    coord  = [[float(x) for x in xyz] for xyz in mol.GetConformer().GetPositions()]
+    return Molecule(labels, coord), [int(a.GetFormalCharge()) for a in mol.GetAtoms()], [int(a.GetNumRadicalElectrons()) for a in mol.GetAtoms()]
+
+def read_cell2mol_source(gmol: str, cif: str, system: object) -> object:
+    """A SCOPE Cell from a cell2mol .gmol file and its .cif, as scope_sco's load_single_cell2mol_folder makes it (Cell_sco and its FeN6
+    molecules when the system is a System_sco). Raises ValueError with what is wrong."""
+    from scope.read_write import load_binary
+    from scope.classes_cell import import_cell
+    from scope.classes_cif import Cif
+    name = os.path.basename(gmol)
+    if not cif: raise ValueError(f"{name}: a cell2mol cell needs its .cif file too (scope_sco reads both)")
+    try: import cell2mol.tmcharge_common                                        # noqa: F401  (the classes the pickle refers to)
+    except ImportError: raise ValueError("cell2mol is not installed in the Python of this window, so a cell2mol cell cannot be read") from None
+    try: old = load_binary(gmol)
+    except Exception as exc: raise ValueError(f"{name} cannot be read as a cell2mol cell ({type(exc).__name__}: {exc})") from None
+    if not hasattr(old, "labels") or not (hasattr(old, "coord") or hasattr(old, "pos")): raise ValueError(f"{name} holds a {type(old).__name__}, not a cell2mol cell")
+    cell = import_cell(old)
+    if cell is None: raise ValueError(f"{name}: cell2mol flagged warnings while interpreting this cell (its warning_list), so SCOPE does not import it")
+    try: cif_obj = Cif(os.path.basename(cif), cif)
+    except Exception as exc: raise ValueError(f"SCOPE could not read {os.path.basename(cif)} as a .cif ({type(exc).__name__}: {exc})") from None
+    if type(system).__name__ == "System_sco":
+        from scope_sco.sco_classes import convert_to_sco_cell
+        cell = convert_to_sco_cell(cell)
+        if cell is None: raise ValueError(f"{name}: scope_sco could not convert the cell")
+        cell.get_FeN6_molecules(); cell.get_spin_and_phase_data()
+    cell.associate_cif(cif_obj); cif_obj.associate_cell(cell)
+    return cell
+
+def source_files(fmt: str, path: str, name: str, cif: str, folder: str) -> list:
+    """Where the files of a new source are copied: [(from, to)]. An XYZ or an RDKit file goes to <Sources>/<system>/<name>.<ext>; a cell2mol
+    cell and its .cif go to their own folder <Sources>/<system>/<name>/ (the layout scope_sco reads: Cell*.gmol next to the .cif)."""
+    if fmt == "cell2mol":
+        base = os.path.basename(path); gmol = base if base.startswith("Cell") and base.endswith(".gmol") else f"Cell_{name}.gmol"
+        cbase = os.path.basename(cif); cifname = cbase if cbase.lower().endswith(".cif") else f"{name}.cif"
+        return [(path, os.path.join(folder, name, gmol)), (cif, os.path.join(folder, name, cifname))]
+    ext = ".xyz" if fmt == "xyz" else (os.path.splitext(path)[1] or ".pkl")
+    return [(path, os.path.join(folder, f"{name}{ext}"))]
+
+def attach_source(system: object, env: object, system_name: str, fmt: str, path: str, name: str, cif: str="") -> str:
+    """Reads a file in the given format, copies it (and a cell2mol .cif) into the system's Sources folder, and adds it to the System as a
+    Source. Refuses a name the system already has and a copy that would replace another file. Returns the source name."""
+    if fmt not in FORMAT_LABELS: raise ValueError(f"Unknown format {fmt!r}")
     name = check_source_name(name)
-    target_dir = os.path.join(env.sources_path, system); target = os.path.join(target_dir, f"{name}.xyz")
-    with edit(env, system, env_path) as obj:
-        if any(str(s.name).lower() == name for s in obj.sources): raise ValueError(f"System '{system}' already has a source named '{name}'")
-        labels, coord = read_xyz(xyz_path)
-        if not labels: raise ValueError(f"No atoms could be read from {os.path.basename(xyz_path)}")
-        os.makedirs(target_dir, exist_ok=True)
-        if os.path.abspath(xyz_path) != os.path.abspath(target):
-            if os.path.exists(target): raise ValueError(f"{target} already exists; choose another source name")
-            shutil.copyfile(xyz_path, target)
-        obj.add_source(name, Molecule(labels, coord))
+    if any(str(s.name).lower() == name for s in getattr(system, "sources", []) or []): raise ValueError(f"System '{system_name}' already has a source named '{name}'")
+    if not os.path.isfile(path): raise ValueError(f"{path} does not exist")
+    atomic = None
+    if fmt == "xyz": obj = read_xyz_source(path)
+    elif fmt == "rdkit": obj, *atomic = read_rdkit_source(path)
+    else: obj = read_cell2mol_source(path, cif, system)
+    copies = source_files(fmt, path, name, cif, os.path.join(env.sources_path, system_name))
+    for src, dst in copies:
+        if os.path.exists(dst) and os.path.abspath(src) != os.path.abspath(dst): raise ValueError(f"{dst} already exists; choose another source name")
+    if fmt == "cell2mol":
+        obj.set_path(copies[0][1]); obj.cif.path = copies[1][1]
+    system.add_source(name, obj)
+    added = find_source(system, name); added.gui_source_format = fmt
+    if atomic: apply_atomic(added, *atomic)
+    made = []                                                               ## copied last, and removed again if a copy fails: a retry finds no leftover
+    try:
+        for src, dst in copies:
+            if os.path.abspath(src) == os.path.abspath(dst): continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copyfile(src, dst); made.append(dst)
+    except OSError as exc:
+        for dst in made:
+            try: os.remove(dst)
+            except OSError: pass
+        raise ValueError(f"Could not copy {os.path.basename(src)} into the Sources folder: {exc}") from None
     return name
 
-def create_system(env: object, name: str, files: list) -> str:
-    """Creates ONE new System whose Sources are several .xyz files (for instance the high- and low-spin geometries of one compound).
-    files is a list of (path, source name). Returns the path of the saved system file. Refuses an existing system."""
+def add_source(env: object, system: str, fmt: str, path: str, name: str, cif: str="", env_path: str="") -> str:
+    """Adds a file as a new Source of an existing System (not a new System), in the format the user chose (see FORMATS). The name is
+    given explicitly (an .xyz called 'fe.hs.xyz' would otherwise be cut at the first dot). Returns the source name."""
+    with edit(env, system, env_path) as obj:
+        name = attach_source(obj, env, system, fmt, path, name, cif)
+    return name
+
+def add_source_xyz(env: object, system: str, xyz_path: str, name: str, env_path: str="") -> str:
+    """add_source for an XYZ file."""
+    return add_source(env, system, "xyz", xyz_path, name, env_path=env_path)
+
+def create_system(env: object, name: str, files: list=()) -> str:
+    """Creates ONE new System, empty or with Sources (for instance the high- and low-spin geometries of one compound). files is a list of
+    (path, source name) for XYZ files, or (path, source name, format, cif). Returns the path of the saved system file. Refuses an existing system."""
     from scope.classes_system import System
-    from scope.classes_specie import Molecule
-    from scope.read_write import read_xyz
     name = name.strip()
     if not backend.SAFE_NAME.match(name): raise ValueError(f"'{name}' is not a safe system name. Use letters, digits, '_', '-' or '.', with no spaces.")
-    if not files: raise ValueError("Choose at least one .xyz file")
-    names = [check_source_name(n) for _, n in files]
+    files = [tuple(f) + ("xyz", "")[len(f) - 2:] for f in files]
+    names = [check_source_name(f[1]) for f in files]
     if len(set(names)) != len(names): raise ValueError("Two files would get the same source name: " + ", ".join(sorted({n for n in names if names.count(n) > 1})))
     if os.path.exists(os.path.join(env.systems_path, name, f"{name}.npy")): raise ValueError(f"System '{name}' already exists: add the files as its sources instead")
-    parsed = []
-    for (path, _), src in zip(files, names):
-        if not path.lower().endswith(".xyz"): raise ValueError(f"{os.path.basename(path)}: only .xyz files can be imported")
-        labels, coord = read_xyz(path)
-        if not labels: raise ValueError(f"No atoms could be read from {os.path.basename(path)}")
-        parsed.append((path, src, labels, coord))
+    for path, _, fmt, cif in files:                                         ## read everything first: nothing is created if one file is wrong
+        if fmt == "xyz": read_xyz_source(path)
+        elif fmt == "rdkit": read_rdkit_source(path)
     system = System(name); system.set_paths_from_environment(env, create_folders=True)
-    folder = os.path.join(env.sources_path, name); os.makedirs(folder, exist_ok=True)
-    for path, src, labels, coord in parsed:
-        target = os.path.join(folder, f"{src}.xyz")
-        if os.path.abspath(path) != os.path.abspath(target): shutil.copyfile(path, target)
-        system.add_source(src, Molecule(labels, coord))
+    os.makedirs(os.path.join(env.sources_path, name), exist_ok=True)
+    for (path, _, fmt, cif), src in zip(files, names): attach_source(system, env, name, fmt, path, src, cif)
     system.create_folders(); system.save()
     return system.system_file
 
@@ -331,7 +455,7 @@ def run_checks(system_file: str, software: list=()) -> list:
     if tree is None: return []
     out = []
     for s in tree.sources:
-        if s.origin != "user": out.append(f"Source '{s.name}': charge {s.charge} and 2S={s.spin} are SCOPE's import default (an .xyz has neither). Check them on the Systems page.")
+        if s.origin != "user": out.append(f"Source '{s.name}': charge {s.charge} and 2S={s.spin} are not confirmed yet ({default_note(s.fmt)}) Check them on the Systems page.")
         if s.parity_ok is False: out.append(f"Source '{s.name}': {s.electrons - s.charge} electrons cannot have 2S={s.spin}. Fix the charge or the spin on the Systems page.")
         if "qe" in software and s.charge: out.append(f"Source '{s.name}': charge {s.charge:+d}, but SCOPE writes Quantum ESPRESSO inputs only for neutral states.")
     return out

@@ -73,7 +73,8 @@ def test_options_that_do_not_apply_are_dropped_and_odd_values_kept():
 
 def test_problems_are_reported():
     def problems(software="g16", comp_type="opt", **settings): return backend.validate_form(**{**FORM, "software": software, "comp_type": comp_type}, settings=settings)[2]
-    assert any("not a whole number" in p for p in problems(environment={"time_limit": "2h"}))
+    assert any("not a duration" in p for p in problems(environment={"time_limit": "'2 fortnights'"}))
+    assert not problems(environment={"time_limit": "'2d12h'"}) and not problems(environment={"time_limit": "90"})
     assert any("must be at least 1" in p for p in problems(environment={"max_jobs": "0"}))
     assert any("Finite differences" in p for p in problems(job_data={"job_setup": "'findiff'"}))
     assert any("no 'd3m'" in p for p in problems(qc_data={"is_grimme": "True", "grimme_type": "'d3m'"}))
@@ -83,6 +84,7 @@ def test_problems_are_reported():
 def sample(o, software):
     if o.kind == "bool":  return backend.py_value(not o.default)
     if o.kind == "int":   return "7"
+    if o.kind == "time":  return "'1d12h30m'"
     if o.kind == "float": return "0.5"
     if o.key == "grimme_type": return "'d3'"
     return backend.py_value(next(c for c in o.choices if c != o.default))
@@ -124,12 +126,27 @@ def test_editor_fields(tmp_path):
     assert "tight_opt" not in d.preview.toPlainText() and "is_grimme" in d.preview.toPlainText()
     assert not forms.isRowVisible(d.options[("qc_data", "mix_beta")]) and d.details.isVisibleTo(d)                  # solver details on request
     d.details.setChecked(True); assert forms.isRowVisible(d.options[("qc_data", "mix_beta")])
-    d.options[("environment", "time_limit")].setText("2h")
-    assert not d.save_btn.isEnabled() and "not a whole number" in d.status.text()
+    assert forms.isRowVisible(d.options[("qc_data", "opt_maxstep")]) and not forms.isRowVisible(d.options[("qc_data", "opt_step_length")])  # QE opt: nstep only
+    d.software.setCurrentText("g16")                                                                                    # Gaussian opt: MaxStep and MaxCycles
+    for key in ("opt_step_length", "opt_maxstep"): assert forms.isRowVisible(d.options[("qc_data", key)])
+    d.options[("qc_data", "opt_step_length")].setText("10"); d.options[("qc_data", "opt_maxstep")].setText("200")
+    w = d.options[("environment", "job_priority")]; w.setCurrentIndex(w.findData("'low'"))
+    text = d.preview.toPlainText()
+    assert "opt_step_length = 10" in text and "opt_maxstep" in text and "job_priority" in text and "'low'" in text and d.save_btn.isEnabled(), d.status.text()
+    d.options[("qc_data", "opt_step_length")].setText("0")
+    assert not d.save_btn.isEnabled() and "at least 1" in d.status.text()
+    d.options[("qc_data", "opt_step_length")].setText("")
+    for typed, written in (("90", "time_limit      = 90"), ("2h", "time_limit      = '2h'"), ("2-12:00", "time_limit      = '2-12:00'")):
+        d.options[("environment", "time_limit")].setText(typed)                                                         # SCOPE's duration formats
+        assert written in d.preview.toPlainText() and d.save_btn.isEnabled(), (typed, d.preview.toPlainText(), d.status.text())
+    d.options[("environment", "time_limit")].setText("2 fortnights")
+    assert not d.save_btn.isEnabled() and "not a duration" in d.status.text()
+    d.options[("environment", "time_limit")].setText("20s")
+    assert not d.save_btn.isEnabled() and "less than one minute" in d.status.text()
     d.options[("environment", "time_limit")].setText("")
     assert "time_limit" not in d.preview.toPlainText()
 
-def test_editor_findiff_writes_a_new_state(tmp_path):
+def test_editor_findiff_keeps_the_state_it_reads(tmp_path):
     pytest.importorskip("PySide6"); os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
     from scope.gui.editor import InputEditor
@@ -138,4 +155,4 @@ def test_editor_findiff_writes_a_new_state(tmp_path):
     d = InputEditor(None, str(tmp_path), {"job": "fd", "requisites": "opt", "software": "qe", "comp_type": "scf"}, reports=[opt])
     assert (d.istate.text(), d.fstate.text()) == ("opt", "opt")                                                         # an scf adds to the state it reads
     w = d.options[("job_data", "job_setup")]; w.setCurrentIndex(w.findData("'findiff'"))
-    assert (d.istate.text(), d.fstate.text()) == ("opt", "fd")                                                          # findiff needs a new state
+    assert (d.istate.text(), d.fstate.text()) == ("opt", "opt")                                                         # SCOPE 1.0.2: the modes go on the state it reads
