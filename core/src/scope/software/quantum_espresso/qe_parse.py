@@ -1,9 +1,19 @@
+from math                    import isfinite
+import re
 from   scope.parse_general   import search_string
 from   scope.geometry        import cellvec_2_cellparam
 import scope.constants
 
 bohr2angs = scope.constants.bohr2angs
 ry2har    = scope.constants.ry2har
+
+_SCF_CONVERGED = 'convergence has been achieved'
+_SCF_FAILED    = 'convergence NOT achieved'
+_SCF_BOUNDARIES = (
+    'Program PWSCF', 'Final scf calculation at the relaxed structure', 'A final scf calculation at the relaxed structure',
+    'Forces acting on atoms', 'Computing stress', 'BFGS Geometry Optimization', 'End of BFGS Geometry Optimization',
+    'new conv_thr', 'Begin final coordinates', 'ATOMIC_POSITIONS', 'CELL_PARAMETERS', 'Final energy', 'JOB DONE.',
+)
 
 ###############
 ### PARSING ###
@@ -49,6 +59,15 @@ def parse_start_scf(lines, debug=0):
 def parse_end_scf(lines, debug=0):
     end_SCF, found  = search_string("End of self-consistent calculation", lines)
     return end_SCF, found
+
+def parse_scf_block_end(lines, start: int, stop: int) -> int:
+    """Returns the exclusive end of an SCF cycle within its candidate line range."""
+    for idx in range(start+1,stop):
+        record = lines[idx].lstrip()
+        # The end-of-iteration banner can precede bands, energy and accuracy.
+        if record.startswith((_SCF_CONVERGED,_SCF_FAILED,'Maximum CPU time exceeded')): return idx+1
+        if record.startswith(_SCF_BOUNDARIES): return idx
+    return stop
 
 def parse_scf_accuracies_from_step(lines: list, debug: int=0) -> list:
     """Returns the estimated SCF accuracies reported within one QE step."""
@@ -104,46 +123,66 @@ def parse_geometry_from_step(lines, debug: int=0):
     except (ValueError, IndexError): return None, None
     return (labels, coord) if labels else (None, None)
 
-def parse_forces_from_step(lines, debug: int=0):
-    init_str = "Forces acting on atoms"
-    last_str = "Total force ="
-    init_linenum, found_init = search_string(init_str, lines, typ="first")
-    last_linenum, found_end  = search_string(last_str, lines, typ="first")
-    if debug >= 1: print(f"PARSE_FORCES: {found_init=} {found_end=}")
-    if not found_init or not found_end: return None
-    
-    init_linenum = init_linenum + 2
-    last_linenum = last_linenum - 1   
-    force_lines = lines[init_linenum:last_linenum]
+def parse_atom_counts(lines) -> list:
+    """Returns indexed atom counts and resets the count at each pw.x banner."""
+    indices, _ = search_string('number of atoms/cell',lines)
+    banners, _ = search_string('Program PWSCF',lines)
+    counts = [(idx,None) for idx in banners]
+    for idx in indices:
+        match = re.fullmatch(r'\s*number of atoms/cell\s*=\s*(\d+)\s*',lines[idx])
+        if match and int(match[1]) > 0: counts.append((idx,int(match[1])))
+    return sorted(counts)
 
-    ### Reads Atomic Forces
+def parse_forces_from_step(lines, debug: int=0, *, natoms: int | None=None):
+    """Returns the first atomic-force table in Ry/Bohr, or None if malformed.
+
+    Validates the number of rows against natoms or the preceding QE cell
+    header when available. Contribution tables and scalar summaries are separate.
+    """
+    start, found = search_string('Forces acting on atoms',lines,typ='first')
+    if not found: return None
+    if natoms is None:
+        counts = parse_atom_counts(lines[:start])
+        if counts: natoms = counts[-1][1]
+
     forces = []
-    for idx, l in enumerate(force_lines):
-        line_data = l.split()
-        if len(line_data) == 9:
-            dummy, atnum, dummy, specnum, dummy, dummy, x, y, z = l.split()
-            try: 
-                forces.append([float(x), float(y), float(z)])
-            except ValueError as exc:
-                if debug >= 1: print(f"PARSE_FORCES: exception {exc} reading line: {l}")
-                return None
-        else:
-            if debug >= 1: print(f"PARSE_FORCES: line discarded: {line_data}")
+    for line in lines[start+1:]:
+        fields, equals, components = line.partition('=')
+        fields = fields.split()
+        if not fields and not forces: continue
+        if not fields or fields[0] != 'atom': break
+        try:
+            _, index, type_label, species, force_label = fields
+            x, y, z = (float(value.replace('D','E').replace('d','e')) for value in components.split())
+            if not equals or type_label != 'type' or force_label != 'force' or int(index) != len(forces)+1 or int(species) < 1:
+                raise ValueError('invalid force row')
+            if not all(isfinite(value) for value in (x,y,z)): raise ValueError('nonfinite force')
+        except ValueError:
+            if debug > 0: print(f"PARSE_FORCES: invalid atomic-force row: {line.rstrip()}")
+            return None
+        forces.append([x,y,z])
+    else:
+        # At EOF a known atom count can still establish that the table is complete.
+        if natoms is None: return None
+    if not forces or (natoms is not None and len(forces) != natoms):
+        if debug > 0: print(f"PARSE_FORCES: read {len(forces)} atoms, expected {natoms}")
+        return None
     return forces
-                
+
+def parse_force_summary_from_step(lines, debug: int=0) -> tuple[str | None,str | None]:
+    """Returns QE's total force and SCF correction in Ry/Bohr as printed strings."""
+    start, found = search_string('Forces acting on atoms',lines,typ='first')
+    if not found: return None, None
+    for line in lines[start+1:]:
+        record = line.lstrip()
+        if record.startswith(('Self-consistent Calculation',)+_SCF_BOUNDARIES): break
+        match = re.fullmatch(r'Total\s+force\s*=\s*(\S+)(?:\s+Total\s+SCF\s+correction\s*=\s*(\S+))?\s*',record)
+        if match: return match[1], match[2]
+    return None, None
+
 def parse_total_force_from_step(lines, debug: int=0):
-    init_str = "Forces acting on atoms"
-    last_str = "Total force ="
-    init_linenum, found_init = search_string(init_str, lines, typ="first")
-    last_linenum, found_end  = search_string(last_str, lines, typ="first")
-    if not found_init or not found_end: return None
-
-    init_linenum = init_linenum + 2
-    last_linenum = last_linenum - 1   
-    force_lines = lines[init_linenum:last_linenum]
-
-    ### Reads Total Force
-    total_force = lines[last_linenum+1].split()[3]
+    """Returns QE's printed scalar total force, or None when unavailable."""
+    total_force, _ = parse_force_summary_from_step(lines,debug=debug)
     return total_force
 
 #def parse_cell_vectors(lines, debug: int=0):
@@ -256,11 +295,12 @@ def parse_opt_status(lines):
     return 'not finished'
 
 def parse_scf_status(lines):
-    linenum1, found1 = search_string("convergence has been achieved", lines, typ="last")
-    linenum2, found2 = search_string("convergence NOT achieved",      lines, typ="last")
-    if found1 and (not found2 or linenum1 > linenum2): return True
-    elif found2:                                    return False
-    else:                                 return None
+    """Returns the last explicit SCF outcome, or None if it was never printed."""
+    for line in reversed(lines):
+        record = line.lstrip()
+        if record.startswith(_SCF_CONVERGED): return True
+        if record.startswith(_SCF_FAILED): return False
+    return None
 
 def parse_coord_status(lines):
     linenum1, found1 = search_string("ATOMIC_POSITIONS"   , lines, typ="last")

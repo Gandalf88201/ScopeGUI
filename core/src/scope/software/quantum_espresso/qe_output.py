@@ -71,7 +71,8 @@ class QE_output(object):
         return self.optimization_finished
 
     def get_scf_finished(self, debug: int=0):
-        self.scf_finished = parse_scf_status(self.lines)
+        lines = self.get_lines_last_scf_block(debug=debug)
+        self.scf_finished = parse_scf_status(lines) if lines is not None else None
         return self.scf_finished
 
     def assess_scf_convergence(self, debug: int=0) -> str:
@@ -112,7 +113,7 @@ class QE_output(object):
         """
         lines_last_opt_block = self.get_lines_last_opt_block()
         if lines_last_opt_block is None: return "aborted"   # When file is empty or killed early
-        scf_convergence      = parse_scf_status(lines_last_opt_block)
+        scf_convergence      = self.get_scf_finished(debug=max(debug-1,0))
         coordinates          = parse_coord_status(lines_last_opt_block)
         time_limit           = parse_timelimit_status(lines_last_opt_block)
 
@@ -150,35 +151,49 @@ class QE_output(object):
         linenum, found = search_string('scf calculation at the relaxed structure', self.lines, typ='last')
         if not found:
             self.energy_forces_block = self.get_last_complete_block(debug=max(debug - 1,0))
+            self._energy_forces_natoms = self._complete_natoms
             return self.energy_forces_block
 
-        # 2) Check that the final SCF completed and produced a converged energy
-        lines = self.lines[linenum:]
-        _, ended  = parse_end_scf(lines)
-        converged = parse_scf_status(lines)
-        timed_out = parse_timelimit_status(lines)
-        energy    = parse_energy_from_step(lines)
+        # 2) Confines the refreshed results to the same pw.x invocation.
         self.energy_forces_block = None
+        self._energy_forces_natoms = None
+        if not hasattr(self,'scf_blocks'): self.get_scf_blocks(debug=debug)
+        lines = self.lines[linenum:]
+        next_program, found = search_string('Program PWSCF', lines, typ='first')
+        stop = linenum+next_program if found else len(self.lines)
+        idx = next((idx for idx in reversed(range(len(self.scf_blocks))) if linenum < self.scf_blocks[idx][0] < stop),None)
+        if idx is None: return None
+
+        # 3) Uses the SCF summary for convergence and keeps the following force table.
+        start, end = self.scf_blocks[idx]
+        lines = self.lines[start:stop]
+        _, ended  = parse_end_scf(lines)
+        converged = parse_scf_status(self.lines[start:end])
+        timed_out = parse_timelimit_status(lines)
+        energy    = parse_energy_from_step(self.lines[start:end])
         if ended and converged is True and not timed_out and energy is not None:
             self.energy_forces_block = lines
+            self._energy_forces_natoms = self._scf_natoms[idx]
             self.uses_final_scf = True
         return self.energy_forces_block
 
     def get_last_complete_block(self, debug: int=0):
         if not hasattr(self,"opt_blocks"): self.get_opt_blocks(debug=debug)
+        self._complete_natoms = None
         found = False
         if debug > 0: print(f"GET_LAST_COMPLETE_BLOCK: evaluating with comp_type={self.comp_type}")
         for idx in range(len(self.opt_blocks)-1,-1,-1):
             if not found:
-                init_line = self.scf_blocks[idx][0]+1 if self.comp_type == 'scf' else self.opt_blocks[idx][0]+1
-                last_line = self.opt_blocks[idx][1]+1
+                scf_start, scf_end = self.scf_blocks[idx]
+                init_line = scf_start+1 if self.comp_type == 'scf' else self.opt_blocks[idx][0]+1
+                last_line = self.opt_blocks[idx][1]
                 if debug > 0: print(f"GET_LAST_COMPLETE_BLOCK: evaluating block {idx}. Between {init_line} and {last_line}")
                 block_lines = self.lines[init_line:last_line]
                 if self.comp_type == 'scf':
                     # The next pw.x invocation may stop before its first electronic iteration.
                     entry, found_entry = search_string('Program PWSCF', block_lines, typ='first')
                     if found_entry: block_lines = block_lines[:entry]
-                scf_convergence      = parse_scf_status(block_lines)
+                scf_convergence      = parse_scf_status(self.lines[scf_start:scf_end])
                 coordinates          = parse_coord_status(block_lines)
                 time_limit           = parse_timelimit_status(block_lines)
                 if debug > 0: print(f"GET_LAST_COMPLETE_BLOCK: found scf={scf_convergence}, coord={coordinates}, timelimit={time_limit}" )
@@ -191,6 +206,7 @@ class QE_output(object):
                 if good:
                     found = True
                     self.last_complete_block = block_lines
+                    self._complete_natoms = self._scf_natoms[idx]
                     self.geometry_block = block_lines
                     if self.comp_type == 'scf':
                         # QE prints the sites and lattice in the header of each pw.x run.
@@ -214,19 +230,24 @@ class QE_output(object):
         return self.last_complete_block
             
     def get_scf_blocks(self, debug: int=0):
-        start_SCF, found1  = parse_start_scf(self.lines)
-        end_SCF, found2    = parse_end_scf(self.lines)
+        """Returns half-open SCF line ranges through the electronic summary."""
+        starts, _ = parse_start_scf(self.lines)
         self.scf_blocks = []
-        for start, stop in zip(start_SCF, start_SCF[1:]+[len(self.lines)]):
-            # A restarted SCF can print a second start before the first one finishes.
-            end = next((line for line in end_SCF if start < line < stop), None)
-            if end is not None: self.scf_blocks.append([start,end])
-            elif stop == len(self.lines):
-                if debug > 0: print(f"SCF step starting at line {start} is not finished")
-                self.scf_blocks.append([start,stop])
+        self._scf_natoms = []
+        counts = iter(parse_atom_counts(self.lines))
+        next_count = next(counts,None)
+        natoms = None
+        for start, stop in zip(starts,starts[1:]+[len(self.lines)]):
+            while next_count is not None and next_count[0] < start:
+                natoms = next_count[1]
+                next_count = next(counts,None)
+            end = parse_scf_block_end(self.lines,start,stop)
+            self.scf_blocks.append([start,end])
+            self._scf_natoms.append(natoms)
         return self.scf_blocks
     
     def get_opt_blocks(self, debug: int=0):
+        """Returns ionic step ranges that include results printed after the SCF summary."""
         if not hasattr(self,"scf_blocks"): self.get_scf_blocks(debug=debug)
         self.opt_blocks = []
         if len(self.scf_blocks) > 0: 
@@ -237,7 +258,8 @@ class QE_output(object):
         return self.opt_blocks
     
     def get_lines_last_scf_block(self, debug: int=0):
-        if not hasattr(self,"scf_blocks"): self.get_scf_blocks()
+        """Returns the final SCF cycle through its summary, or None without a cycle."""
+        if not hasattr(self,"scf_blocks"): self.get_scf_blocks(debug=debug)
         if len(self.scf_blocks) == 0: return None
         init_line = self.scf_blocks[-1][0]
         last_line = self.scf_blocks[-1][1]
@@ -520,8 +542,9 @@ class QE_output(object):
         self.all_tot_forces = []
         if len(self.opt_blocks) > 0: 
             for idx, b in enumerate(self.opt_blocks):
-                step_at_forces = parse_forces_from_step(self.lines[b[0]+1:b[1]+1])
-                step_tot_force = parse_total_force_from_step(self.lines[b[0]+1:b[1]+1])
+                block = self.lines[b[0]:b[1]]
+                step_at_forces = parse_forces_from_step(block,natoms=self._scf_natoms[idx],debug=debug)
+                step_tot_force = parse_total_force_from_step(block,debug=debug)
                 self.all_at_forces.append(step_at_forces)
                 self.all_tot_forces.append(step_tot_force)
                 if (step_at_forces is None or step_tot_force is None) and debug > 0: print("GET_ALL_FORCES: error parsing forces between lines", b) 
@@ -533,44 +556,25 @@ class QE_output(object):
         else:          return self.all_at_forces
 
     def get_last_forces(self, with_total: bool=False, debug: int=0):
-        if hasattr(self,"all_at_forces"): 
-            if len(self.all_at_forces) > 0 and len(self.all_tot_forces) > 0:  
-                for idx in range(len(self.all_at_forces)-1,-1,-1): 
-                    if self.all_at_forces[idx] is not None and self.all_tot_forces is not None: 
-                        self.last_at_forces  = self.all_at_forces[idx]
-                        self.last_tot_forces = self.all_tot_forces[idx]
-                self.last_at_forces = None 
-                self.last_tot_forces = None 
-                if with_total: return self.last_at_forces, self.last_tot_forces 
-                else:          return self.last_at_forces
-            else: 
-                if debug > 0: print("GET_LAST_FORCES: No all_forces in list")
-                self.last_at_forces = None 
-                self.last_tot_forces = None 
-                if with_total: return self.last_at_forces, self.last_tot_forces 
-                else:          return self.last_at_forces
-        else:
-            if not hasattr(self,"opt_blocks"): self.get_opt_blocks()
-            if len(self.opt_blocks) == 0: 
-                if debug > 0: print("GET_LAST_FORCES: No opt_blocks in list")
-                self.last_at_forces = None 
-                self.last_tot_forces = None 
-                return self.last_at_forces, self.last_tot_forces 
-            for idx in range(len(self.opt_blocks)-1,-1,-1):
-                init_line = self.opt_blocks[idx][0]+1
-                last_line = self.opt_blocks[idx][1]+1
-                tmp1 = parse_forces_from_step(self.lines[init_line:last_line])
-                tmp2 = parse_total_force_from_step(self.lines[init_line:last_line])
-                if tmp1 is not None and tmp2 is not None:
-                    self.last_at_forces = tmp1 
-                    self.last_tot_force = tmp2 
-                    if with_total: return self.last_at_forces, self.last_tot_forces 
-                    else:          return self.last_at_forces
-            if debug > 0: print("GET_LAST_FORCES: all forces are None")
-            self.last_at_forces = None 
-            self.last_tot_forces = None 
-            if with_total: return self.last_at_forces, self.last_tot_forces 
-            else:          return self.last_at_forces
+        """Returns the latest available atomic forces and optionally their printed total."""
+        if not hasattr(self,"opt_blocks"): self.get_opt_blocks(debug=debug)
+        self.last_at_forces  = None
+        self.last_tot_forces = None
+        for idx in reversed(range(len(self.opt_blocks))):
+            if hasattr(self,"all_at_forces"):
+                forces = self.all_at_forces[idx]
+                total  = self.all_tot_forces[idx]
+            else:
+                start, stop = self.opt_blocks[idx]
+                block = self.lines[start:stop]
+                forces = parse_forces_from_step(block,natoms=self._scf_natoms[idx],debug=debug)
+                total  = parse_total_force_from_step(block,debug=debug) if with_total else None
+            if forces is not None:
+                self.last_at_forces  = forces
+                self.last_tot_forces = total
+                break
+        if with_total: return self.last_at_forces, self.last_tot_forces
+        return self.last_at_forces
 
     def get_forces_last_complete_block(self, with_total: bool=False, debug: int=0):
         """Returns atomic forces in Ry/Bohr, or None when unavailable.
@@ -580,15 +584,8 @@ class QE_output(object):
         """
         block = self.get_energy_forces_block(debug=max(debug - 1,0))
         if block is None: return (None, None) if with_total else None
-        tmp1 = parse_forces_from_step(block)
-        tmp2 = parse_total_force_from_step(block)
-        if tmp1 is not None and tmp2 is not None:
-            self.last_at_forces = tmp1 
-            self.last_tot_forces = tmp2
-        else:
-            if debug > 0: print("get_forces_last_complete_block: forces are None")
-            self.last_at_forces = None
-            self.last_tot_forces = None
+        self.last_at_forces  = parse_forces_from_step(block,natoms=self._energy_forces_natoms,debug=debug)
+        self.last_tot_forces = parse_total_force_from_step(block,debug=debug) if with_total else None
         if with_total: return self.last_at_forces, self.last_tot_forces 
         else:          return self.last_at_forces
             
