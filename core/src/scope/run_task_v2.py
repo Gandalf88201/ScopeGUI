@@ -3,13 +3,15 @@
 Use run_task_v2() explicitly; CLI execution is unchanged. Shared preflight checks
 and native SCOPE registration/submission methods are reused. All continuation
 selection and construction below is independent of Job's continuation setter.
+
+Under Testing
 """
 import os
 
 import numpy as np
 from scope.classes_input import interpret_workflow_from_user, set_input_data
 from scope.read_write import load_binary
-from scope.utils.run_task import verify_files, verify_paths, verify_status, _one_line
+from scope.run_task import verify_files, verify_paths, verify_status, _one_line
 from scope.classes_workflow import SubmissionError
 
 def _refused(comp: object, exc: SubmissionError) -> str:

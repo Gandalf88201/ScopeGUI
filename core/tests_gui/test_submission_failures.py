@@ -124,7 +124,7 @@ def test_an_accepted_submission_prints_the_scheduler_answer(tmp_path, capsys):
 
 def test_run_task_reports_a_refused_job_and_the_states_it_would_have_written():
     import importlib
-    rt = importlib.import_module("scope.utils.run_task")                    ## the module: scope.utils exports the function under that name
+    rt = importlib.import_module("scope.run_task")
     class Refused:
         out_path, qc_data = "/p/Computations/water/demo/water_opt.log", SimpleNamespace(fstate="opt")
         def run(self, *a, **k): raise SubmissionError("COMPUTATION.SUBMIT: failed", "sbatch: error: Batch job submission failed:\nTime limit specification required")
@@ -136,7 +136,7 @@ def test_run_task_reports_a_refused_job_and_the_states_it_would_have_written():
 
 def test_scope_run_exits_non_zero_when_a_job_was_refused(monkeypatch, capsys):
     from scope.cli import run as cli_run, main as cli_main
-    from scope.utils.run_task import RunReport
+    from scope.run_task import RunReport
     monkeypatch.setattr(cli_run, "clear_screen", lambda: None)
     monkeypatch.setattr(cli_run, "load_binary", lambda path: SimpleNamespace(systems_path="/p/Systems/"))
     args = SimpleNamespace(quiet=True, verbose=False, errors=False, inp_path=["a.scope"], env_path="e.npy", sys_name="water")

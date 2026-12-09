@@ -170,12 +170,17 @@ def check_environment_data(data: object, debug: int=0) -> None:
     """Validates environment settings and stores a supplied time limit in minutes.
 
     Accepted values:
+        - job_priority: 'normal' (scheduler default), 'low' or 'lowest'. Low and lowest request
+          Slurm nice values of 50 and 100, or SGE priorities of -50 and -100, respectively.
         - time_limit: any format accepted by parse_time(), with a minimum of one minute, or None to use the queue limit.
           Bare numbers are minutes. Examples include 30, '1w', '2d12h30m' and '90s'.
 
-    A supplied 'none' selects the queue limit. Raises ValueError for an invalid
-    time limit and leaves the original value in place.
+    A time_limit of 'none' selects the queue limit. Invalid settings raise ValueError.
     """
+    priority = getattr(data,'job_priority','normal')
+    if not isinstance(priority,str) or priority not in ['normal', 'low', 'lowest']:
+        raise ValueError(f"CHECK_ENVIRONMENT_DATA: job_priority must be 'normal', 'low' or 'lowest', got {priority!r}")
+
     value = getattr(data,'time_limit',None)
     if value is None:
         return
@@ -216,7 +221,7 @@ def check_job_data(data: object, debug: int=0) -> None:
     Accepted values:
         - job: nonempty string.
         - istate: nonempty string.
-        - fstate: nonempty string; distinct from istate after name cleanup for 'findiff'.
+        - fstate: nonempty string.
         - recovery: nonempty string; strategy availability is checked by the software's recovery function.
         - save_wf: False, None, True, 'job' or 'workflow'; string aliases 'none', 'false' and 'true' are also accepted, ignoring case and surrounding spaces.
         - job_setup: 'regular', 'rep_opt', 'findiff' or 'find_minimum'.
@@ -272,19 +277,16 @@ def check_job_data(data: object, debug: int=0) -> None:
         if getattr(data,'findiff_units','bohr') not in ['bohr','angstrom']:
             raise ValueError("CHECK_JOB_DATA: findiff_units must be 'bohr' or 'angstrom'")
 
-        # Checks that initial/final State names remain distinct after cleanup.
-        istate = getattr(data,'istate','initial').strip().lower().replace('-','_').replace(' ','_')
-        fstate = getattr(data,'fstate',data.job).strip().lower().replace('-','_').replace(' ','_')
-        if fstate == istate:
-            raise ValueError("CHECK_JOB_DATA: Finite differences require distinct reference and final States")
-
 def check_qc_data(data: object, debug: int=0) -> None:
-    """Validates the QC software and computation type without changing data.
+    """Validates the computation type and settings for the requested QC software.
 
     Accepted values:
         - software: 'g16' (alias 'gaussian') or 'qe' (aliases 'quantum_espresso' and 'espresso').
         - comp_type (G16): 'scf', 'opt', 'freq', 'ts', 'td' or 'tda'.
         - comp_type (QE): 'scf', 'opt', 'relax', 'vc-relax' or 'freq'.
+        - cubeside (QE): finite positive number in Bohr. Required when generating an isolated molecule's input.
+        - opt_step_length (G16): positive integer for MaxStep, in units of 0.01 Bohr for Cartesian optimizations.
+        - opt_maxstep (G16): positive integer for MaxCycles, the maximum number of geometry iterations per run.
 
     Requires software; missing comp_type means 'scf'. Raises ValueError for
     invalid data; returns None otherwise.
@@ -296,6 +298,17 @@ def check_qc_data(data: object, debug: int=0) -> None:
     elif software == 'qe': available_types = ['scf','opt','relax','vc-relax','freq']
     if comp_type not in available_types:
         raise ValueError(f"CHECK_QC_DATA: computation type {comp_type!r} is not implemented for {software}")
+
+    if software == 'g16':
+        for setting in ['opt_step_length','opt_maxstep']:
+            if not hasattr(data,setting): continue
+            value = getattr(data,setting)
+            if isinstance(value,bool) or not isinstance(value,(int,np.integer)) or value <= 0:
+                raise ValueError(f"CHECK_QC_DATA: {setting} must be a positive integer")
+    elif software == 'qe' and hasattr(data,'cubeside'):
+        side = data.cubeside
+        if isinstance(side,bool) or not isinstance(side,(int,float,np.integer,np.floating)) or not 0 < side <= sys.float_info.max:
+            raise ValueError("CHECK_QC_DATA: cubeside must be a finite positive number in Bohr")
 
 #######################
 def fill_environment_data(data: object, debug: int=0):
@@ -311,6 +324,7 @@ def fill_environment_data(data: object, debug: int=0):
     if not hasattr(data,"max_procs"):         data._add_attr("max_procs",int(320)) 
     if not hasattr(data,"method"):            data._add_attr("method","weighted") 
     if not hasattr(data,"time_limit"):        data._add_attr("time_limit",None)
+    if not hasattr(data,"job_priority"):      data._add_attr("job_priority","normal")
     return data
 
 def fill_options_data(data: object, debug: int=0):
