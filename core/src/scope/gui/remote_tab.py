@@ -21,6 +21,11 @@ ENV_MISSING_NOTE = ("The last test found no SCOPE environment at this path. Give
                     "or make one there: log in from a terminal ({login}), activate SCOPE's Python environment, and run  scope config -n NAME  — "
                     "it asks where Sources, Systems and Computations go (any names, any place) and writes scope_env_NAME.npy in the current folder. "
                     "Then put that path here and press Test connection.")
+CHECK_MS = 180_000                                                          ## while jobs of the system wait in the queue: look again every 3 minutes
+PROCESS_IDLE = ("After the jobs of a run have finished on the cluster, SCOPE must run once more to read their outputs, store the results in the "
+                "system file and go on with the next step of each workflow (a freq after its opt). This button does that run. It lights up when "
+                "no job of the system is left in the queue and every new output finished and converged; the page looks at the queue after each run "
+                "and every few minutes while jobs wait.")
 
 class LoginDialog(QDialog):
     """One question of ssh (a password or a verification code), shown with what ssh said just before it. The answer is read once and not kept."""
@@ -105,6 +110,10 @@ class RemoteTab(QWidget):
         self.watch_btn.setToolTip("Find a run that is active on the cluster (started from this window earlier, or before it was closed) and follow its log.")
         self.unwatch_btn.setToolTip("Stop following the log. The run itself keeps going on the cluster."); self.stopcl_btn.setToolTip("Ask the cluster to end the run (SCOPE continues where it stopped the next time you run).")
         self.run_btn.setProperty("primary", True); self.unwatch_btn.setEnabled(False); self.stopcl_btn.setEnabled(False)
+        ## Process results: the second `scope run` that reads the finished jobs and goes on with the workflow, offered only when they converged
+        self.process_btn = QPushButton("Process results"); self.process_btn.setEnabled(False); self.process_btn.setToolTip(PROCESS_IDLE)
+        self.process_ready = ""                                                     ## the system whose outputs were found finished and converged
+        self.check_timer = QTimer(self); self.check_timer.setInterval(CHECK_MS); self.check_timer.timeout.connect(self.recheck); self.checking = None
         self.log, self.status = QPlainTextEdit(), QLabel("Nothing has been sent to the cluster yet."); self.log.setReadOnly(True); self.log.setLineWrapMode(QPlainTextEdit.NoWrap); self.status.setWordWrap(True)
         self.hint = QLabel(); self.hint.setWordWrap(True)
         self.lights = remote.unchecked_lights(); self.checked_at = ""
@@ -164,7 +173,8 @@ class RemoteTab(QWidget):
         self.keep_going.setToolTip("One run submits only the jobs that are ready (a freq waits for its opt) and ends. With this, the run stays on the cluster: "
                                    "after each `scope run` it waits for this system's jobs to leave the queue (it looks every 5 minutes) and runs again, "
                                    "until no job is left. It stops if a run fails or the queue cannot be read, and after 30 runs. It goes on if you close this window; Stop ends it.")
-        row3 = QHBoxLayout(); [row3.addWidget(b) for b in (self.run_btn, self.keep_going, self.watch_btn, self.stopcl_btn)]; row3.addStretch(1)
+        row3 = QHBoxLayout(); [row3.addWidget(b) for b in (self.run_btn, self.process_btn, self.watch_btn, self.stopcl_btn)]; row3.addStretch(1)
+        row4 = QHBoxLayout(); row4.addWidget(self.keep_going); row4.addStretch(1)  ## its own line: the run buttons must fit a small window
         self.pre_up.hide(); self.unwatch_btn.hide()                          ## Upload already shows what it would copy and asks; following a run stops by itself
         self.up.setToolTip("Shows what would be copied (system, input files, and calculation files only here), then asks before copying.")
         sync = QLabel("Keep the input and output files in step wherever the system runs: the system file only records what SCOPE read from them, so copying the .npy alone is not enough. "
@@ -172,7 +182,7 @@ class RemoteTab(QWidget):
         sync.setWordWrap(True); sync.setObjectName("pagesub")
         from scope.gui.review_view import ReviewTable
         self.review = ReviewTable(); self.review.setMinimumHeight(110); self.review_note = QLabel(); self.review_note.setWordWrap(True); self.probe = {}
-        wl.addLayout(row2); wl.addLayout(row3); wl.addWidget(QLabel("Review: every input file as it will run on the cluster")); wl.addWidget(self.review); wl.addWidget(self.review_note); wl.addWidget(self.log, 1); wl.addWidget(sync)
+        wl.addLayout(row2); wl.addLayout(row3); wl.addLayout(row4); wl.addWidget(QLabel("Review: every input file as it will run on the cluster")); wl.addWidget(self.review); wl.addWidget(self.review_note); wl.addWidget(self.log, 1); wl.addWidget(sync)
         self.log.setMinimumHeight(160); self.table.setMinimumHeight(120)
         self.status.setObjectName("statusline")                                    ## the result of the last button, at the top of the page so it is always in view
         lay = QVBoxLayout(self); lay.setSpacing(12); lay.addWidget(intro); lay.addWidget(self.status); lay.addWidget(conn); lay.addWidget(project); lay.addWidget(work, 1)
@@ -188,7 +198,8 @@ class RemoteTab(QWidget):
         self.terminal_btn.clicked.connect(self.show_terminal_command); self.test_btn.clicked.connect(self.test_connection)
         self.pre_up.clicked.connect(lambda: self.upload(preview=True)); self.up.clicked.connect(lambda: self.upload(preview=False)); self.run_btn.clicked.connect(self.run_remote)
         self.watch_btn.clicked.connect(self.watch_runs); self.unwatch_btn.clicked.connect(self.stop_watching); self.stopcl_btn.clicked.connect(self.stop_cluster_run)
-        self.down.clicked.connect(lambda: self.open_download())
+        self.down.clicked.connect(lambda: self.open_download()); self.process_btn.clicked.connect(self.process_results)
+        self.system.currentTextChanged.connect(lambda _=None: self.reset_process())
         session.systemsChanged.connect(self.refresh_systems); session.envChanged.connect(self.refresh_systems); session.inputsChanged.connect(self.update_review); theme.on_change(self.render_checks); theme.on_change(self.render_lights)
         self.reload_chooser(); self.refresh_systems(); self.update_hint(); self.render_lights(); self.update_connection_buttons()
 
@@ -380,7 +391,7 @@ class RemoteTab(QWidget):
     def set_busy(self, busy: bool, message: str="") -> None:
         self.busy = busy
         for b in (self.test_btn, self.pre_up, self.up, self.down, self.watch_btn): b.setEnabled(not busy)
-        self.run_btn.setEnabled(not busy and not self.watching); self.update_connection_buttons()
+        self.run_btn.setEnabled(not busy and not self.watching); self.update_process_button(); self.update_connection_buttons()
         if message: self.status.setText(message)
 
     def background(self, fn: Callable, on_done: Callable, message: str) -> None:
@@ -435,9 +446,11 @@ class RemoteTab(QWidget):
 
     ##### files #####
     def refresh_systems(self) -> None:
-        current = self.system.currentText(); self.system.clear()
+        current = self.system.currentText(); self.system.blockSignals(True); self.system.clear()      ## refilled: only a change of system resets Process results
         self.system.addItems([r.name for r in self.session.systems() if r.file])
         if current: self.system.setCurrentText(current)
+        self.system.blockSignals(False)
+        if self.system.currentText() != current: self.reset_process()
         self.update_review()
 
     def update_review(self) -> None:
@@ -526,7 +539,8 @@ class RemoteTab(QWidget):
         return self.download_dialog
 
     ##### run: started detached, followed by reading its log #####
-    def run_remote(self) -> None:
+    def run_remote(self, process: bool=False) -> None:
+        """Run on the cluster; `process` (Process results): the same run, after the jobs of the last one finished and converged."""
         got = self.need()
         if not got: return
         p, info, system = got; valid = [r for r in self.session.reports if r.ok]
@@ -543,7 +557,16 @@ class RemoteTab(QWidget):
         if checks: note += "\n\nCharge and spin (of this computer's system file, as uploaded):\n• " + "\n• ".join(checks[:6]) + ("\n• …" if len(checks) > 6 else "")
         keep = ("\n\nKeep going until every job is done: the run stays on the cluster. After each `scope run` it waits for this system's jobs to leave the queue "
                 f"(it looks every {remote.KEEP_GOING_POLL // 60} minutes) and runs again, until no job is left; at most {remote.KEEP_GOING_ROUNDS} runs. Stop ends it.") if self.keep_going.isChecked() else ""
-        if QMessageBox.question(self, "Run on the cluster", f"Start `scope run` for '{system}' on {p.host}, with the files uploaded in {remote.work_dir(p)}/inputs.\n\nThe run is detached: it keeps going on the cluster if you close this window or lose the connection.{keep}{note}") != QMessageBox.Yes: return
+        if process:
+            title = "Process results"
+            text = (f"Run SCOPE again for '{system}' on {p.host}, so that it reads the finished, converged outputs, stores their results in the system file "
+                    "and goes on with the next step of each workflow (for example the frequencies after an optimisation). Inputs whose workflow is "
+                    f"complete start nothing new.\n\nIt uses the files uploaded in {remote.work_dir(p)}/inputs and is detached: it keeps going on the cluster "
+                    "if you close this window or lose the connection.")
+            if submit: note = note.replace("jobs WILL be submitted", "the jobs of the next steps WILL be submitted")
+        else: title, text = "Run on the cluster", f"Start `scope run` for '{system}' on {p.host}, with the files uploaded in {remote.work_dir(p)}/inputs.\n\nThe run is detached: it keeps going on the cluster if you close this window or lose the connection."
+        if QMessageBox.question(self, title, f"{text}{keep}{note}") != QMessageBox.Yes: return
+        if process: self.process_ready = ""; self.update_process_button()
         script = remote.detached_run_script(p, system, [f"{remote.work_dir(p)}/inputs/{os.path.basename(r.path)}" for r in valid], check_files=True, keep_going=self.keep_going.isChecked())
         self.log.appendPlainText(f"\n$ {remote.ssh_display(p)}  (start `scope set_path --from_env` and `scope run` for {system}, detached)\n")
         self.background(lambda: remote.run_script(p, script, timeout=60), lambda res: self.started(p, system, res), f"Starting the run on {p.host}…")
@@ -569,7 +592,7 @@ class RemoteTab(QWidget):
     def begin_watch(self, p: "remote.Profile", system: str, log: str, note: str="") -> None:
         self.watching = {"profile": p, "system": system, "log": log, "offset": 0, "polling": False, "text": ""}
         if note: self.log.appendPlainText(note + f"\nLog on the cluster: {log}\n")
-        self.run_btn.setEnabled(False); self.unwatch_btn.setEnabled(True); self.stopcl_btn.setEnabled(True); self.status.setText(f"Watching the run on {p.host}…"); set_kind(self.status, "")
+        self.run_btn.setEnabled(False); self.unwatch_btn.setEnabled(True); self.stopcl_btn.setEnabled(True); self.check_timer.stop(); self.process_ready = ""; self.update_process_button();   ## a new run: what was found is stale self.status.setText(f"Watching the run on {p.host}…"); set_kind(self.status, "")
         self.poll_timer.start(self.poll_ms); self.poll()
 
     def poll(self) -> None:
@@ -591,7 +614,7 @@ class RemoteTab(QWidget):
             self.log.appendPlainText(d["text"].rstrip("\n")); w["offset"] += d["bytes"]
             w["text"] = (w["text"] + d["text"])[-500_000:]                  ## what this run wrote, to read its end (MANUAL ATTENTION, refused jobs)
         if d["exit"] is not None or not d["alive"]:
-            self.poll_timer.stop(); self.watching = None; self.unwatch_btn.setEnabled(False); self.stopcl_btn.setEnabled(False); self.run_btn.setEnabled(not self.busy)
+            self.poll_timer.stop(); self.watching = None; self.unwatch_btn.setEnabled(False); self.stopcl_btn.setEnabled(False); self.run_btn.setEnabled(not self.busy); self.update_process_button()
             attention, refused = remote.manual_attention(w["text"]), remote.refused_lines(w["text"])
             if attention and d["exit"] != 143:                                 ## shown apart, so it is not lost in the log of a long run
                 self.log.appendPlainText("\n==== SCOPE needs your attention ====\n" + attention + "\n====================================")
@@ -615,13 +638,14 @@ class RemoteTab(QWidget):
                 first = attention.splitlines()[0]
                 n = len([l for l in attention.splitlines() if l.strip()])
                 self.status.setText(f"Cluster run finished, but SCOPE reports {n} item(s) that need attention: {first}" + (" …" if n > 1 else "") + " (see the log)."); set_kind(self.status, "warn")
-                return
-            ended_ok(found)
+                self.review_results(p, system, found, announce=False); return
+            ended_ok(found); self.review_results(p, system, found)
         def ended_ok(found: dict) -> None:
             jobs = remote.queued_jobs(found, remote.work_dir(p), system, remote.cluster_dir(p, "computations"))
             if jobs:
                 note = f"SCOPE has ended, but {len(jobs)} job(s) of '{system}' are still in the scheduler queue ({remote.jobs_summary(jobs)})."
-                self.log.appendPlainText(note + " Wait for them, then run again: SCOPE collects their results and goes on. Runs → Refresh shows the queue.")
+                self.log.appendPlainText(note + " Wait for them, then run again: SCOPE collects their results and goes on. Runs → Refresh shows the queue. "
+                                         f"This page looks at the queue every {CHECK_MS // 60000} minutes while it is open: Process results lights up when they have finished and converged.")
                 self.status.setText(note + " Wait for them, then run again.")
             elif found.get("scheduler") in ("error", "other"): self.status.setText("Cluster run finished with exit code 0, but the scheduler queue could not be read: its jobs may still be waiting.")
             elif remote.unread_count(found, system):
@@ -634,7 +658,7 @@ class RemoteTab(QWidget):
         """Stops following the log; the run itself is not touched."""
         self.poll_timer.stop()
         if self.watching:
-            self.watching = None; self.unwatch_btn.setEnabled(False); self.stopcl_btn.setEnabled(False); self.run_btn.setEnabled(not self.busy)
+            self.watching = None; self.unwatch_btn.setEnabled(False); self.stopcl_btn.setEnabled(False); self.run_btn.setEnabled(not self.busy); self.update_process_button()
             self.status.setText("Not watching. The run continues on the cluster; press Watch runs to follow it again.")
 
     def stop_cluster_run(self) -> None:
@@ -647,8 +671,10 @@ class RemoteTab(QWidget):
     def announce_runs(self) -> None:
         """After a passed connection test: tell, read-only, whether a run of this project is still active on the cluster."""
         p = self.current()
-        self.background(lambda: remote.parse_runs(remote.run_script(p, remote.list_runs_script(p), timeout=30).stdout),
-                        lambda found: (self.log.appendPlainText("Active on the cluster: " + ", ".join(f"run of '{s}' (process {pid})" for s, pid, _ in found["active"]) + ". Press Watch runs to follow it.") if found["active"] else None), "Looking for active runs…")
+        def done(found: dict) -> None:
+            if found["active"]: self.log.appendPlainText("Active on the cluster: " + ", ".join(f"run of '{s}' (process {pid})" for s, pid, _ in found["active"]) + ". Press Watch runs to follow it.")
+            if self.system.currentText(): self.review_results(p, self.system.currentText(), found, announce=False)
+        self.background(lambda: remote.parse_runs(remote.run_script(p, remote.list_runs_script(p), timeout=30).stdout), done, "Looking for active runs…")
 
     def watch_runs(self) -> None:
         """Finds a run that is active on the cluster (for instance one started before this window was closed) and follows its log."""
@@ -666,7 +692,60 @@ class RemoteTab(QWidget):
                 if unread: waiting = remote.unread_text(unread, current)
                 if found["logs"]: self.log.appendPlainText(f"No SCOPE run is active on the cluster. The latest log is {found['logs'][0]}" + (f"\n{waiting}" if waiting else ""))
                 self.status.setText(f"No active SCOPE run. {waiting}" if waiting else "No active run." if found["logs"] else "No run found on the cluster for this project.")
+                if current: self.review_results(p, current, found)
         self.background(lambda: remote.parse_runs(remote.run_script(p, remote.list_runs_script(p), timeout=30).stdout), done, f"Looking for runs on {p.host}…")
+
+    ##### Process results: offered once the jobs of a run have finished and converged #####
+    def update_process_button(self) -> None:
+        current = self.system.currentText()
+        self.process_btn.setEnabled(bool(self.process_ready) and self.process_ready == current and not self.busy and not self.watching)
+
+    def reset_process(self) -> None:
+        """Another system was chosen: what was found belongs to the previous one."""
+        self.process_ready = ""; self.check_timer.stop(); self.checking = None
+        self.process_btn.setToolTip(PROCESS_IDLE); self.update_process_button()
+
+    def set_process(self, system: str, ready: bool, why: str) -> None:
+        if system != self.system.currentText(): return                     ## another system was chosen meanwhile
+        self.process_ready = system if ready else ""
+        self.process_btn.setToolTip((why + "\n\n" if why else "") + PROCESS_IDLE); self.update_process_button()
+
+    def review_results(self, p: "remote.Profile", system: str, found: dict, announce: bool=True) -> None:
+        """From what list_runs_script found: whether the outputs of `system` can be processed. When nothing blocks, checks on the cluster
+        (read-only) that each new output finished and converged; while jobs wait in the queue, looks again every CHECK_MS."""
+        current = self.system.currentText()
+        if current and remote.pid_name(current) == remote.pid_name(system): system = current                 ## run logs give the pid_name form
+        if system != current: return
+        blocker = remote.process_blocker(found, system, remote.work_dir(p), remote.cluster_dir(p, "computations"))
+        waiting = bool(remote.queued_jobs(found, remote.work_dir(p), system, remote.cluster_dir(p, "computations"))) or any(a[0] == remote.pid_name(system) for a in found.get("active", []))
+        if waiting: self.checking = (p, system); self.check_timer.start()
+        else: self.check_timer.stop(); self.checking = None
+        if blocker: self.set_process(system, False, blocker); return
+        def done(res: "remote.Result") -> None:
+            ready, text = remote.process_verdict(remote.parse_outcomes(res.stdout) if res.ok else None, system)
+            self.set_process(system, ready, text)
+            if system != self.system.currentText() or not announce and not ready: return
+            self.log.appendPlainText(text); self.status.setText(text); set_kind(self.status, "ok" if ready else "warn")
+        self.quietly(lambda: remote.run_script(p, remote.outcome_script(p, system), timeout=120), done)
+
+    def quietly(self, fn: Callable, on_done: Callable) -> None:
+        """Runs `fn` in the background without making the page busy (a look that the user did not ask for)."""
+        task = Task(fn); self.tasks.append(task)
+        task.signals.done.connect(on_done); task.signals.failed.connect(lambda m: on_done(remote.Result(-1, "", m)))
+        QThreadPool.globalInstance().start(task)
+
+    def recheck(self) -> None:
+        """Timer, while jobs of the system wait in the queue: look again, read-only, without asking for a login."""
+        if not self.checking or self.watching or self.busy: return
+        p, system = self.checking
+        if system != self.system.currentText(): self.reset_process(); return
+        if remote.shares_connection() and not remote.connection_alive(p): return                 ## not connected: no login prompt from a timer
+        def done(res: "remote.Result") -> None:
+            if res.ok and self.checking == (p, system): self.review_results(p, system, remote.parse_runs(res.stdout))
+        self.quietly(lambda: remote.run_script(p, remote.list_runs_script(p), timeout=30), done)
+
+    def process_results(self) -> None:
+        if self.process_ready and self.process_ready == self.system.currentText(): self.run_remote(process=True)
 
     def running(self) -> bool:
         return bool(self.watching)

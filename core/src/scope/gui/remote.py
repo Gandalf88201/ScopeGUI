@@ -1109,8 +1109,86 @@ def unread_text(n: int, system: str) -> str:
     """What to do about outputs SCOPE has not read yet, in one sentence block (shared by the Cluster page and the Runs page)."""
     many = f"{n}{'+' if n >= MAX_UNREAD else ''} file(s)"
     return (f"{many} of '{system}' on the cluster were written after SCOPE last saved the system, so their results are not in it yet. "
-            "SCOPE reads outputs when it runs again: press Run on the cluster again, then Download results… with the system file; "
-            "or download the outputs and run the system on this computer.")
+            "SCOPE reads outputs when it runs again: press Process results on the Cluster page once they have converged (or Run on the cluster again), "
+            "then Download results… with the system file; or download the outputs and run the system on this computer.")
+
+####################################
+### Process results (after jobs) ###
+####################################
+## On a cluster `scope run` submits the jobs and ends; SCOPE reads (registers) their outputs, and starts the next step of each workflow
+## (the freq after its opt), only when it runs again. Process results is that second run, offered once every output SCOPE has not read
+## yet ended well. The markers are those SCOPE's own parsers look for (qe_parse, g16_parse); the last message of each kind counts, as there.
+QE_DONE, QE_TIME = "JOB DONE", "Maximum CPU time exceeded"
+QE_SCF = ("convergence has been achieved", "convergence NOT achieved")                                   ## (converged, not converged)
+QE_BFGS = ("bfgs converged in", "The maximum number of steps has been reached", "history already reset at previous step:")
+G16_END = ("Normal termination", "Error termination")
+OUTCOMELINE, OUTCOME_END, OUTCOME_CUT = "__SCOPE_GUI_OUTCOME__", "__SCOPE_GUI_OUTCOME_END__", "__SCOPE_GUI_OUTCOME_CUT__"
+MAX_OUTCOMES = 300                                                          ## outputs looked at, at most
+
+def _awk_str(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+def _outcome_awk() -> str:
+    """One pass over an output: prints converged, unconverged or unfinished. k=qe or g16 (from the file's extension)."""
+    has = lambda s: f"index($0, {_awk_str(s)})"
+    return ("{ " + f"if ({has(QE_DONE)}) d=1; if ({has(QE_TIME)}) t=1; if ({has(QE_SCF[0])}) s=1; if ({has(QE_SCF[1])}) s=2; "
+            f"if ({has(QE_BFGS[0])}) b=1; if ({has(QE_BFGS[1])} || {has(QE_BFGS[2])}) b=2; "
+            f"if ({has(G16_END[0])}) g=1; if ({has(G16_END[1])}) g=2" + " } "
+            'END { if (k == "g16") r = (g == 1 ? "converged" : g == 2 ? "unconverged" : "unfinished"); '
+            'else r = (!d ? "unfinished" : (t || s == 2 || b == 2) ? "unconverged" : "converged"); print r }')
+
+def outcome_script(p: Profile, system: str) -> str:
+    """Read-only: each output of `system` newer than its system file (SCOPE has not read it) that has its input beside it (X.out with
+    X.input for QE, X.log with X.com for Gaussian, so scheduler logs and .stdout files are left out), as `OUTCOMELINE <state> <path inside
+    Computations/<system>>`, then OUTCOME_END. Heavy working folders are not walked; at most MAX_OUTCOMES outputs, 10 s each where `timeout` exists.
+    OUTCOME_CUT first when the listing was cut (more outputs than that, or the search ran out of time): not every output was looked at."""
+    return "\n".join([*_common(p), f"S={shell_path(system)}", 'Y="$SYSD/$S/$S.npy"; D="$COMP/$S"', 'T=""; command -v timeout >/dev/null 2>&1 && T="timeout 10"',
+                      f"AWKP={shlex.quote(_outcome_awk())}",
+                      'if [ -f "$Y" ] && [ -d "$D" ]; then',
+                      "  L=$($T find \"$D\" \\( -name '*.save' -o -name 'scope.*' \\) -prune -o -type f \\( -name '*.out' -o -name '*.log' \\) -newer \"$Y\" -print 2>/dev/null); RC=$?",
+                      '  if [ "$RC" = 124 ] || [ "$(printf "%s\\n" "$L" | grep -c .)" -gt ' + str(MAX_OUTCOMES) + ' ]; then echo "' + OUTCOME_CUT + '"; fi',
+                      "  printf '%s\\n' \"$L\" | grep . | head -n " + str(MAX_OUTCOMES) + " | while IFS= read -r f; do",
+                      '    case "$f" in *.out) i="${f%.out}.input"; k=qe;; *) i="${f%.log}.com"; k=g16;; esac',
+                      '    [ -f "$i" ] || continue',
+                      '    r=$($T awk -v k="$k" "$AWKP" "$f" 2>/dev/null); echo "' + OUTCOMELINE + ' ${r:-unfinished} ${f#"$D"/}"',
+                      "  done", "fi", f'echo "{OUTCOME_END}"']) + "\n"
+
+def parse_outcomes(stdout: str) -> "dict | None":
+    """{'converged': [paths], 'unconverged': [...], 'unfinished': [...], 'cut': whether some outputs were not looked at} from outcome_script,
+    or None when its end line is missing (the check itself was cut short)."""
+    out = {"converged": [], "unconverged": [], "unfinished": [], "cut": False}; ended = False
+    for line in stdout.splitlines():
+        if line.strip() == OUTCOME_END: ended = True
+        elif line.strip() == OUTCOME_CUT: out["cut"] = True
+        elif line.startswith(OUTCOMELINE + " "):
+            parts = line.split(None, 2)
+            if len(parts) == 3 and parts[1] in out: out[parts[1]].append(parts[2])
+    return out if ended else None
+
+def process_blocker(found: dict, system: str, root: str, comp: str="") -> str:
+    """Why the results of `system` cannot be processed now, from what list_runs_script found; '' when its outputs can be checked."""
+    if any(a[0] == pid_name(system) for a in found.get("active", [])): return f"A SCOPE run of '{system}' is still active on the cluster."
+    if found.get("scheduler") in (None, "error", "other"): return "The scheduler queue cannot be read, so it is not known whether the jobs have finished."
+    jobs = queued_jobs(found, root, system, comp)
+    if jobs: return f"{len(jobs)} job(s) of '{system}' are still in the scheduler queue ({jobs_summary(jobs)})."
+    if not unread_count(found, system): return f"Nothing to process: SCOPE has already read every output of '{system}'."
+    return ""
+
+def process_verdict(outcomes: "dict | None", system: str) -> tuple:
+    """(ready, text): ready when every unread output finished and converged. The text says what was found, or why not ready."""
+    if outcomes is None: return False, "The outputs on the cluster could not be checked (the check was cut short). Try again."
+    good, bad, open_ = outcomes["converged"], outcomes["unconverged"], outcomes["unfinished"]
+    if outcomes.get("cut"): return False, (f"'{system}' has too many new outputs to check them all here (or the check took too long). "
+                                           "Press Run on the cluster: SCOPE reads them all.")
+    if not (good or bad or open_): return False, f"No finished calculation output of '{system}' is waiting to be read."
+    if bad or open_:
+        names = (bad + open_)[:3]; more = len(bad) + len(open_) - len(names)
+        what = " and ".join(([f"{len(bad)} did not converge"] if bad else []) + ([f"{len(open_)} did not finish"] if open_ else []))
+        return False, (f"Of the {len(good) + len(bad) + len(open_)} new output(s) of '{system}', {what} ({', '.join(names)}{f', … and {more} more' if more else ''}). "
+                       "Process results waits for converged results only. Press Run on the cluster: SCOPE reads them and, where it can, starts a new attempt "
+                       "(a continued optimisation, another SCF setting, a resubmitted job); what it cannot fix it reports in the log as needing your attention.")
+    return True, (f"{len(good)} calculation(s) of '{system}' finished and converged. Press Process results: SCOPE reads them into the system file "
+                  "and goes on with the next step of each workflow.")
 
 def jobs_by_system(jobs: list, root: str, systems: "Iterable[str]"=(), root_real: str="", comp: str="", comp_real: str="") -> dict:
     """{system: [QueuedJob]} for the jobs that belong to the project in `root`, whose calculations are in `comp` (the environment's
