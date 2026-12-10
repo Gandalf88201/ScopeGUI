@@ -1,0 +1,370 @@
+<div id="scope-systems-sketch" class="viz-dotted-background">
+  <style>
+    #scope-systems-sketch {
+      --scope-page: light-dark(#f1f4f7, #222b35);
+      --scope-window: light-dark(#fff, #18212b);
+      --scope-text: light-dark(#1c2936, #e5eef7);
+      --scope-sub: light-dark(#536577, #adbece);
+      --scope-line: light-dark(#cbd5df, #435367);
+      --scope-control: light-dark(#e9eef4, #2e3b4a);
+      --scope-stripe: light-dark(#edf2f6, #24313f);
+      --scope-selected: light-dark(#dceaff, #253f60);
+      --scope-blue: light-dark(#0063ca, #85baff);
+      --scope-orange: light-dark(#984b0a, #ffc184);
+      --scope-review: light-dark(#5b3ca6, #dec7ff);
+      --scope-review-bg: light-dark(#efe8ff, #3c3257);
+      padding: 12px;
+      color: var(--scope-text);
+      font: 14px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    #scope-systems-sketch *, #scope-systems-sketch *::before, #scope-systems-sketch *::after { box-sizing: border-box; }
+    #scope-systems-sketch [hidden] { display: none !important; }
+    #scope-systems-sketch .scope-window { background: var(--scope-page); border: 1px solid var(--scope-line); border-radius: 12px; padding: 17px; }
+    #scope-systems-sketch .scope-head, #scope-systems-sketch .scope-bar, #scope-systems-sketch .scope-row {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 7px;
+    }
+    #scope-systems-sketch .scope-head { justify-content: space-between; align-items: flex-start; margin-bottom: 20px; }
+    #scope-systems-sketch .scope-commandbar { justify-content: space-between; gap: 12px; }
+    #scope-systems-sketch .scope-create-group { position: relative; gap: 12px; }
+    #scope-systems-sketch .scope-menu-pair { display: flex; align-items: center; gap: 5px; }
+    #scope-systems-sketch .scope-operations { border-inline-start: 1px solid var(--scope-line); padding-inline-start: 14px; }
+    #scope-systems-sketch h2 { font-size: 24px; font-weight: 720; line-height: 1.15; margin: 3px 0 2px; color: var(--scope-text); }
+    #scope-systems-sketch .scope-sub { color: var(--scope-sub); }
+    #scope-systems-sketch button {
+      font: inherit; color: inherit; background: var(--scope-control); border: 1px solid var(--scope-line);
+      padding: 5px 10px; min-height: 31px; border-radius: 7px;
+    }
+    #scope-systems-sketch button:hover:not(:disabled) { background: var(--scope-selected); }
+    #scope-systems-sketch button:disabled { opacity: .6; }
+    #scope-systems-sketch button:focus-visible, #scope-systems-sketch input:focus-visible { outline: 2px solid var(--scope-blue); outline-offset: 2px; }
+    #scope-systems-sketch .scope-tool { display: flex; position: relative; align-items: center; gap: 4px; }
+    #scope-systems-sketch .scope-code {
+      display: inline-grid; place-items: center; flex: none; width: 19px; height: 19px;
+      font-size: 11px; font-weight: 700; border-radius: 5px; background: var(--scope-review-bg); color: var(--scope-review);
+    }
+    #scope-systems-sketch .scope-icon { display: inline-grid; place-items: center; padding: 0; min-height: 29px; width: 29px; }
+    #scope-systems-sketch .scope-info-mark { display: inline-grid; place-items: center; width: 16px; height: 16px; border: 1.5px solid currentColor; border-radius: 50%; font: 700 11px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    #scope-systems-sketch i[data-lucide], #scope-systems-sketch svg.lucide { width: 15px; height: 15px; vertical-align: middle; }
+    #scope-systems-sketch .scope-popup {
+      position: absolute; z-index: 4; left: 0; top: calc(100% + 5px);
+      display: grid; min-width: max-content; padding: 4px;
+      border: 1px solid var(--scope-line); border-radius: 8px; background: var(--scope-window);
+      box-shadow: 0 7px 18px light-dark(#23364b26, #0007);
+    }
+    #scope-systems-sketch .scope-popup button { background: transparent; border: 0; text-align: left; }
+    #scope-systems-sketch .scope-info { width: min(250px, 72vw); min-width: 0; padding: 11px 13px; font-size: 13px; }
+    #scope-systems-sketch .scope-info p { margin: 4px 0 0; }
+    #scope-systems-sketch .scope-help:hover .scope-info[hidden] { display: block !important; pointer-events: none; }
+    #scope-systems-sketch .scope-tree-bar { padding: 8px; border-bottom: 1px solid var(--scope-line); }
+    #scope-systems-sketch .scope-system { font-weight: 700; }
+    #scope-systems-sketch .scope-source { color: var(--scope-blue); }
+    #scope-systems-sketch .scope-await { color: var(--scope-orange); }
+    #scope-systems-sketch .scope-tree { background: var(--scope-window); border: 1px solid var(--scope-line); border-radius: 7px; margin-top: 16px; }
+    #scope-systems-sketch table { width: 100%; table-layout: fixed; border-spacing: 0; text-align: left; }
+    #scope-systems-sketch col.scope-name-col { width: 38%; }
+    #scope-systems-sketch col.scope-num-col { width: 12%; }
+    #scope-systems-sketch th, #scope-systems-sketch td { padding: 4px 7px; overflow-wrap: anywhere; }
+    #scope-systems-sketch th { color: var(--scope-sub); font-weight: 650; background: var(--scope-control); }
+    #scope-systems-sketch td { min-height: 28px; }
+    #scope-systems-sketch th:nth-child(2), #scope-systems-sketch th:nth-child(3),
+    #scope-systems-sketch td:nth-child(2), #scope-systems-sketch td:nth-child(3) { text-align: center; }
+    #scope-systems-sketch tr.scope-striped { background: var(--scope-stripe); }
+    #scope-systems-sketch tr:has([data-pick]:checked) { background: var(--scope-selected); }
+    #scope-systems-sketch .scope-node { display: flex; align-items: center; gap: 5px; }
+    #scope-systems-sketch .scope-depth-one { padding-inline-start: 22px; }
+    #scope-systems-sketch .scope-twisty { background: transparent; border: 0; min-height: 24px; padding: 1px 5px; border-radius: 4px; }
+    #scope-systems-sketch .scope-pick { flex: none; display: inline-flex; align-items: center; padding: 4px 2px; }
+    #scope-systems-sketch .scope-pick input { margin: 0; width: 15px; height: 15px; accent-color: var(--scope-blue); }
+    #scope-systems-sketch .scope-dialog {
+      color: var(--scope-text); background: var(--scope-window); border: 1px solid var(--scope-line); border-radius: 11px;
+      padding: 15px; width: min(410px, calc(100% - 24px)); max-height: calc(100% - 20px); overflow: auto;
+    }
+    #scope-systems-sketch .scope-dialog::backdrop { background: light-dark(#1b2b4650, #0008); }
+    #scope-systems-sketch .scope-dialog h3 { margin: 0; color: inherit; font-size: 17px; font-weight: 680; }
+    #scope-systems-sketch .scope-dialog p { margin: 8px 0; }
+    #scope-systems-sketch .scope-dialog label { display: flex; align-items: flex-start; gap: 7px; padding: 5px 0; }
+    #scope-systems-sketch .scope-dialog input { accent-color: var(--scope-blue); }
+    #scope-systems-sketch .scope-text-field { padding: 5px 7px; color: inherit; border: 1px solid var(--scope-line); border-radius: 5px; background: var(--scope-page); font: inherit; width: 100%; }
+    #scope-systems-sketch .scope-footer { justify-content: flex-end; margin-top: 12px; }
+    #scope-systems-sketch .scope-primary { background: light-dark(#006bdc, #98c1ff); color: light-dark(#fff, #0d253f); }
+    #scope-systems-sketch .scope-primary:hover:not(:disabled) { background: light-dark(#005cbd, #b6d5ff); }
+    #scope-systems-sketch .scope-sr { position: absolute; width: 1px; height: 1px; padding: 0; clip-path: inset(50%); overflow: hidden; white-space: nowrap; }
+    @media (max-width: 670px) {
+      #scope-systems-sketch .scope-operations { width: 100%; border-inline-start: 0; padding-inline-start: 0; border-top: 1px solid var(--scope-line); padding-top: 10px; }
+      #scope-systems-sketch .scope-help { position: static; }
+      #scope-systems-sketch .scope-info { left: 0; }
+    }
+    @media (max-width: 500px) {
+      #scope-systems-sketch { padding: 5px; }
+      #scope-systems-sketch .scope-window { padding: 10px; }
+      #scope-systems-sketch .scope-bar { column-gap: 6px; }
+      #scope-systems-sketch .scope-head { margin-bottom: 12px; }
+      #scope-systems-sketch th, #scope-systems-sketch td { padding-inline: 3px; font-size: 12px; }
+      #scope-systems-sketch col.scope-name-col { width: 42%; }
+      #scope-systems-sketch .scope-depth-one { padding-inline-start: 12px; }
+      #scope-systems-sketch .scope-twisty { padding-inline: 2px; }
+      #scope-systems-sketch .scope-icon { width: 26px; }
+    }
+    @media (pointer: coarse) {
+      #scope-systems-sketch button, #scope-systems-sketch .scope-twisty { min-height: 44px; }
+      #scope-systems-sketch .scope-dialog label { min-height: 44px; align-items: center; }
+      #scope-systems-sketch .scope-pick { min-height: 44px; }
+    }
+  </style>
+  <section class="scope-window" aria-label="SCOPE Systems panel sketch">
+    <header class="scope-head">
+      <div>
+        <div class="scope-sub">Step 2 of 6</div>
+        <h2>Systems</h2>
+        <div class="scope-sub">Bring in the molecules to compute</div>
+      </div>
+      <div class="scope-tool"><span class="scope-code">M</span><button type="button" data-action="manual">Manual: what does this step do?</button></div>
+    </header>
+    <div class="scope-bar scope-commandbar">
+      <div class="scope-bar scope-create-group" role="group" aria-label="Create and import">
+        <div class="scope-menu-pair">
+          <div class="scope-tool">
+            <span class="scope-code">A</span>
+            <button type="button" data-open="scope-sketch-systems" aria-expanded="false" aria-controls="scope-sketch-systems">Systems <i data-lucide="chevron-down" aria-hidden="true"></i></button>
+            <div id="scope-sketch-systems" class="scope-popup" hidden>
+              <button type="button" data-action="create">Create…</button>
+              <button type="button" data-action="import-system">Import saved system…</button>
+            </div>
+          </div>
+          <div class="scope-tool scope-help">
+            <span class="scope-code">D</span>
+            <button type="button" class="scope-icon" data-open="scope-sketch-system-info" aria-label="What is a system?" aria-expanded="false" aria-controls="scope-sketch-system-info"><span class="scope-info-mark" aria-hidden="true">i</span></button>
+            <div id="scope-sketch-system-info" class="scope-popup scope-info" hidden>
+              <strong>System</strong><p>A SCOPE record that holds related sources, calculations and results.</p>
+            </div>
+          </div>
+        </div>
+        <div class="scope-menu-pair">
+          <div class="scope-tool">
+            <span class="scope-code">B</span>
+            <button type="button" data-open="scope-sketch-sources" aria-expanded="false" aria-controls="scope-sketch-sources">Sources <i data-lucide="chevron-down" aria-hidden="true"></i></button>
+            <div id="scope-sketch-sources" class="scope-popup" hidden>
+              <button type="button" data-format="xyz">Import XYZ…</button>
+              <button type="button" data-format="cell">Import cell2mol cell…</button>
+              <button type="button" data-format="rdkit">Import RDKit molecule…</button>
+              <button type="button" data-action="add-source">Add to selected system…</button>
+            </div>
+          </div>
+          <div class="scope-tool scope-help">
+            <span class="scope-code">D</span>
+            <button type="button" class="scope-icon" data-open="scope-sketch-source-info" aria-label="What is a source?" aria-expanded="false" aria-controls="scope-sketch-source-info"><span class="scope-info-mark" aria-hidden="true">i</span></button>
+            <div id="scope-sketch-source-info" class="scope-popup scope-info" hidden>
+              <strong>Source</strong><p>A molecule or crystal structure within a system, such as its low-spin geometry.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="scope-bar scope-operations" role="group" aria-label="Manage workspace and selection">
+        <div class="scope-tool"><span class="scope-code">C</span><button type="button" data-action="refresh">Refresh</button></div>
+        <div class="scope-tool"><span class="scope-code">H</span><button type="button" data-action="archive">Archive…</button></div>
+        <div class="scope-tool"><span class="scope-code">I</span><button type="button" data-action="remove">Remove</button></div>
+      </div>
+    </div>
+    <div class="scope-tree">
+      <div class="scope-bar scope-tree-bar">
+        <div class="scope-row" role="group" aria-label="Tree view">
+          <span class="scope-code">E</span>
+          <button type="button" data-action="expand">Expand all</button>
+          <button type="button" data-action="collapse">Collapse all</button>
+        </div>
+      </div>
+      <table aria-label="Example system and source tree">
+        <colgroup><col class="scope-name-col"><col class="scope-num-col"><col class="scope-num-col"><col></colgroup>
+        <thead><tr><th scope="col"><span class="scope-code">G</span> System / source</th><th scope="col">Charge</th><th scope="col">Spin (2S)</th><th scope="col">Formula · used by</th></tr></thead>
+        <tbody>
+          <tr data-system-row="ABITEM"><td><div class="scope-node scope-system">
+            <button class="scope-twisty" type="button" data-node="ABITEM" aria-label="Expand or collapse ABITEM" aria-expanded="true">▾</button>
+            <label class="scope-pick"><input type="checkbox" data-pick="system" value="ABITEM" checked aria-label="Select ABITEM" data-tooltip="Double-click to select or clear all systems."></label>ABITEM
+          </div></td><td></td><td></td><td data-source-count>2 sources · no branches</td></tr>
+          <tr class="scope-striped"><td class="scope-depth-one"><div class="scope-node scope-source">
+            <label class="scope-pick"><input type="checkbox" data-pick="source" data-system="ABITEM" value="hs_directed_0" checked aria-label="Select hs_directed_0" data-tooltip="Double-click to select or clear all sources in ABITEM."></label>hs_directed_0
+          </div></td><td class="scope-await">0</td><td class="scope-await">0</td><td>H18-C20-N6-S2-Fe · no branch yet</td></tr>
+          <tr><td class="scope-depth-one"><div class="scope-node scope-source">
+            <label class="scope-pick"><input type="checkbox" data-pick="source" data-system="ABITEM" value="hs_directed_1" aria-label="Select hs_directed_1" data-tooltip="Double-click to select or clear all sources in ABITEM."></label>hs_directed_1
+          </div></td><td class="scope-await">0</td><td class="scope-await">0</td><td>H18-C20-N6-S2-Fe · no branch yet</td></tr>
+          <tr data-system-row="Water"><td><div class="scope-node scope-system">
+            <button class="scope-twisty" type="button" data-node="Water" aria-label="Expand or collapse Water" aria-expanded="true">▾</button>
+            <label class="scope-pick"><input type="checkbox" data-pick="system" value="Water" aria-label="Select Water" data-tooltip="Double-click to select or clear all systems."></label>Water
+          </div></td><td></td><td></td><td data-source-count>1 source · no branches</td></tr>
+          <tr class="scope-striped"><td class="scope-depth-one"><div class="scope-node scope-source">
+            <label class="scope-pick"><input type="checkbox" data-pick="source" data-system="Water" value="water" aria-label="Select the water source" data-tooltip="Double-click to select or clear all sources in Water."></label>water
+          </div></td><td>0</td><td>0</td><td>H2-O · no branch yet</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="scope-sr" aria-live="polite" data-status></div>
+    <dialog class="scope-dialog" aria-labelledby="scope-sketch-dialog-title">
+      <div class="scope-row"><span class="scope-code" data-dialog-code>J</span><h3 id="scope-sketch-dialog-title">Import sources</h3></div>
+      <div data-dialog-body></div>
+      <div class="scope-row scope-footer"><button type="button" data-action="close">Cancel</button><button class="scope-primary" type="button" data-action="next">Continue</button></div>
+    </dialog>
+  </section>
+  <script>
+    (() => {
+      const root = document.getElementById("scope-systems-sketch");
+      const dialog = root.querySelector("dialog");
+      const body = root.querySelector("[data-dialog-body]");
+      const next = root.querySelector('[data-action="next"]');
+      const nodes = {ABITEM: true, Water: true};
+      const systemBoxes = [...root.querySelectorAll('[data-pick="system"]')];
+      const sourceBoxes = [...root.querySelectorAll('[data-pick="source"]')];
+      const hiddenSystems = new Set(), hiddenSources = new Set();
+      const activeSystems = () => systemBoxes.filter(box => !hiddenSystems.has(box.value));
+      const activeSources = () => sourceBoxes.filter(box => !hiddenSystems.has(box.dataset.system) && !hiddenSources.has(box));
+      const checkedSystems = () => activeSystems().filter(box => box.checked);
+      const checkedSources = () => activeSources().filter(box => box.checked);
+      const selectedItems = () => {
+        const systems = new Set(checkedSystems().map(box => box.value));
+        return {systems, sources: checkedSources().filter(box => !systems.has(box.dataset.system))};
+      };
+      const actionButton = action => root.querySelector('[data-action="' + action + '"]');
+      const types = {
+        xyz: {name: "XYZ files", ext: ".xyz", hint: ""},
+        cell: {name: "cell2mol cells", ext: ".gmol", hint: "Starting from a .cif? Process it with cell2mol first."},
+        rdkit: {name: "RDKit molecules", ext: ".pkl", hint: "Choose files containing a saved RDKit Mol."}
+      };
+      let step = "", targetSystem = "", picked = [];
+      function syncActions() {
+        const systems = checkedSystems().length, sources = checkedSources().length;
+        const archive = actionButton("archive"), remove = actionButton("remove");
+        archive.disabled = systems === 0;
+        remove.disabled = systems === 0 && sources === 0;
+        actionButton("add-source").disabled = systems !== 1;
+        root.querySelector("[data-status]").textContent = systems + " systems and " + sources + " sources selected.";
+      }
+      function syncTree() {
+        const available = activeSources();
+        for (const row of root.querySelectorAll("[data-system-row]")) {
+          const system = row.dataset.systemRow;
+          row.hidden = hiddenSystems.has(system);
+          const count = available.filter(box => box.dataset.system === system).length;
+          row.querySelector("[data-source-count]").textContent = count + (count === 1 ? " source" : " sources") + " · no branches";
+        }
+        for (const box of sourceBoxes) box.closest("tr").hidden = !available.includes(box) || !nodes[box.dataset.system];
+        for (const b of root.querySelectorAll("[data-node]")) {
+          b.setAttribute("aria-expanded", nodes[b.dataset.node]);
+          b.textContent = nodes[b.dataset.node] ? "▾" : "▸";
+        }
+        syncActions();
+      }
+      function closeMenus() {
+        for (const b of root.querySelectorAll("[data-open]")) {
+          b.setAttribute("aria-expanded", "false");
+          document.getElementById(b.dataset.open).hidden = true;
+        }
+      }
+      function show(code, title, markup, action, nextStep = "demo") {
+        step = nextStep;
+        root.querySelector("[data-dialog-code]").textContent = code;
+        root.querySelector("#scope-sketch-dialog-title").textContent = title;
+        body.innerHTML = markup;
+        next.textContent = action;
+        next.hidden = !action;
+        next.disabled = step === "pick";
+        root.querySelector('[data-action="close"]').textContent = action ? "Cancel" : "Close";
+        if (!dialog.open) dialog.showModal();
+      }
+      function openPicker(key) {
+        const type = types[key];
+        const stems = key === "cell" ? ["Cell_ABITEM", "Cell_ABITEM_LS"] : ["hs_directed", "ls_directed"];
+        show("J", "Select " + type.name, "<p>Select one or more files.</p>" +
+          stems.map(stem => "<label><input type='checkbox' name='file' value='" + stem + type.ext + "'> " + stem + type.ext + "</label>").join("") +
+          (type.hint ? "<p class='scope-sub'>" + type.hint + "</p>" : ""), "Continue", "pick");
+      }
+      function placement() {
+        show("K", "Import " + picked.length + " sources",
+             "<label><input type='radio' name='placement' value='each' checked> One new system per file</label>" +
+             "<label><input type='radio' name='placement' value='group'> One new system for all files</label>" +
+             "<label><input type='radio' name='placement' value='existing'" + (activeSystems().length ? "" : " disabled") + "> Add to an existing system</label>" +
+             "<div data-destination></div>", "Import", "placement");
+      }
+      function archive() {
+        const systems = checkedSystems();
+        if (!systems.length) return;
+        const title = systems.length === 1 ? "Move " + systems[0].value + " to Archive?" : "Move " + systems.length + " systems to Archive?";
+        show("L", title, "<p>Move the selected systems’ local files to <code>Archive/</code> in this workspace’s project folder.</p>" +
+             "<ul>" + systems.map(box => "<li>" + box.value + " · Systems, Sources, Computations</li>").join("") + "</ul>", "Move to Archive", "archive");
+      }
+      function removeSelected() {
+        const {systems, sources} = selectedItems();
+        if (!systems.size && !sources.length) return;
+        const items = [...systems].map(system => "<li>System: " + system + " and its sources</li>");
+        items.push(...sources.map(box => "<li>Source: " + box.dataset.system + " › " + box.value + "</li>"));
+        show("I", "Remove selected items?", "<ul>" + items.join("") + "</ul>", "Remove", "remove");
+      }
+      body.addEventListener("change", (event) => {
+        if (step === "pick") next.disabled = !body.querySelector("input:checked");
+        if (step !== "placement" || event.target.name !== "placement") return;
+        const destination = body.querySelector("[data-destination]");
+        const mode = event.target.value;
+        destination.innerHTML = mode === "group" ? "<label>System name <input class='scope-text-field' value='New system'></label>" :
+          mode === "existing" ? "<label>System <select class='scope-text-field'>" +
+            activeSystems().map(box => "<option>" + box.value + "</option>").join("") + "</select></label>" : "";
+      });
+      root.addEventListener("change", (event) => {
+        if (event.target.matches("[data-pick]")) syncActions();
+      });
+      root.addEventListener("dblclick", (event) => {
+        const box = event.target.closest(".scope-pick")?.querySelector("[data-pick]");
+        if (!box) return;
+        const group = box.dataset.pick === "system" ? activeSystems() : activeSources().filter(source => source.dataset.system === box.dataset.system);
+        const select = !group.every(member => member.checked);
+        for (const member of group) member.checked = select;
+        syncActions();
+      });
+      root.addEventListener("click", (event) => {
+        const button = event.target.closest("button");
+        if (!button) { if (!event.target.closest(".scope-popup")) closeMenus(); return; }
+        const {open, node, action, format} = button.dataset;
+        if (open) {
+          const menu = document.getElementById(open);
+          const wasOpen = !menu.hidden;
+          closeMenus();
+          menu.hidden = wasOpen;
+          button.setAttribute("aria-expanded", !wasOpen);
+          return;
+        }
+        closeMenus();
+        if (node) { nodes[node] = !nodes[node]; syncTree(); return; }
+        if (format) { if (!dialog.open) targetSystem = ""; openPicker(format); return; }
+        if (action === "refresh" || action === "expand" || action === "collapse") {
+          for (const key of Object.keys(nodes)) nodes[key] = action !== "collapse";
+          syncTree();
+          if (action === "refresh") root.querySelector("[data-status]").textContent = "System tree refreshed.";
+        }
+        if (action === "manual") show("M", "Systems", "<p>Bring molecules and crystals into your workspace and organize them into systems.</p>", "");
+        if (action === "create") show("A", "Create system", "<label>System name <input class='scope-text-field' placeholder='System name'></label>", "Create");
+        if (action === "import-system") show("A", "Import saved system", "<label>SCOPE system (.npy) <input class='scope-text-field' value='ABITEM.npy'></label><label>Computations folder <input class='scope-text-field' value='Computations/ABITEM'></label><p class='scope-sub'>Copy the system and computations into this workspace, with paths adapted for new branches.</p>", "Import");
+        if (action === "archive") archive();
+        if (action === "remove") removeSelected();
+        if (action === "add-source" && checkedSystems().length === 1) {
+          targetSystem = checkedSystems()[0].value;
+          show("B", "Add source to " + targetSystem, "<div class='scope-row'><button type='button' data-format='xyz'>XYZ…</button><button type='button' data-format='cell'>cell2mol…</button><button type='button' data-format='rdkit'>RDKit…</button></div>", "");
+        }
+        if (action === "close") dialog.close();
+        if (action !== "next") return;
+        if (step === "pick") {
+          picked = [...body.querySelectorAll("input:checked")].map(input => input.value);
+          if (picked.length > 1 && !targetSystem) { placement(); return; }
+          show("J", targetSystem ? "Add to " + targetSystem : "Import " + picked[0], targetSystem ? "<p>Add the selected source files to " + targetSystem + ".</p>" : "<p>Create one system from this source.</p>", "Import");
+          return;
+        }
+        if (step === "archive") for (const box of checkedSystems()) hiddenSystems.add(box.value);
+        if (step === "remove") {
+          const {systems, sources} = selectedItems();
+          for (const system of systems) hiddenSystems.add(system);
+          for (const source of sources) hiddenSources.add(source);
+        }
+        syncTree();
+        dialog.close();
+      });
+      root.addEventListener("keydown", (event) => { if (event.key === "Escape" && !dialog.open) closeMenus(); });
+      syncTree();
+    })();
+  </script>
+</div>

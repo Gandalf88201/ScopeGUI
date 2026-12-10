@@ -85,7 +85,7 @@ def qapp():
     from PySide6.QtWidgets import QApplication
     return QApplication.instance() or QApplication([])
 
-def test_a_double_click_on_a_system_shows_its_structure_and_scope_description(ester_system):
+def test_system_details_show_one_interactive_structure_and_the_scope_description(ester_system):
     app = qapp(); from scope.gui.window import MainWindow
     env, info, npy = ester_system
     win = MainWindow(); win.session.set_environment(env, info); win.show_step("systems")
@@ -93,11 +93,14 @@ def test_a_double_click_on_a_system_shows_its_structure_and_scope_description(es
     assert names == sorted(names)
     win.sys_tab.select_system("ester"); d = win.sys_tab.open_item(win.sys_tab.tree.currentItem()); app.processEvents(); panel = d.structure
     assert d.parent() is win.sys_tab and "ester" in d.text.toPlainText().lower() and "ester" in d.windowTitle()                  # SCOPE's __repr__, in a window of the page
-    assert panel.formula.text() == "C7H14O2" and panel.atoms.text().startswith("23") and "SCOPE perceived" in panel.origin.text()
-    assert panel.chooser.count() == 1 and panel.drawing.isVisibleTo(panel) and "Bond orders" not in panel.no_drawing.text() and d.panel is None
-    panel.details_btn.click(); app.processEvents()
-    assert panel.details_dialog.isVisible() and "ester" in panel.details_dialog.text.toPlainText().lower() and panel.details_dialog.width() >= min(900, int(panel.details_dialog.screen().availableGeometry().width() * 0.95))   # its own, readable window (never wider than the screen)
-    panel.details_dialog.close(); d.close()
+    assert panel.formula.text() == "C7H14O2" and panel.atoms.text().startswith("23")
+    assert panel.chooser.count() == 1 and panel.view.isVisibleTo(panel) and panel.view.width() == panel.width()
+    grid = d.layout().itemAt(0).layout()
+    assert grid.cellRect(0, 0).height() == grid.cellRect(0, 1).height() > grid.cellRect(1, 1).height() > 0
+    assert grid.cellRect(0, 1).left() == grid.cellRect(1, 1).left()
+    assert d.identity.text() == "System <b>ester</b>" and d.identity.y() > grid.cellRect(1, 1).bottom()
+    assert panel.drawing is None and panel.details_btn is None and panel.origin.isHidden() and d.panel is None
+    d.close()
 
 def test_the_3d_view_rotates_zooms_resets_and_draws(ester_system):
     app = qapp(); from PySide6.QtCore import QPoint, QPointF, Qt

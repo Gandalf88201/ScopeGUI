@@ -1,5 +1,4 @@
-"""Structure panel of the Systems page: a ball-and-stick view to rotate and zoom, and a card with the formula, the charge and spin,
-a choice of source and state, and a 2D drawing (see scope.gui.structure)."""
+"""Structure panel with an interactive ball-and-stick view, a structure picker, and optional 2D drawing and details."""
 import math
 from PySide6.QtCore    import QPointF, QRectF, Qt, QByteArray
 from PySide6.QtGui     import QBrush, QColor, QFont, QPainter, QPen, QRadialGradient
@@ -109,8 +108,8 @@ class MoleculeView(QWidget):
         self.zoom = max(0.3, min(6.0, self.zoom * (1.0015 ** event.angleDelta().y()))); self.update()
 
 class StructurePanel(QWidget):
-    """The lower half of the Systems page: the 3D view on the left, the card (source and state, formula, 2D drawing, SCOPE's own text) on the right."""
-    def __init__(self):
+    """Shows an interactive structure and its metadata. Use three_d_only when the surrounding view supplies the description."""
+    def __init__(self, *, three_d_only: bool=False):
         super().__init__()
         self.structures, self.details_text = [], ""
         self.view = MoleculeView()
@@ -119,17 +118,26 @@ class StructurePanel(QWidget):
         f = self.formula.font(); f.setPointSize(f.pointSize() + 4); f.setBold(True); self.formula.setFont(f)
         self.hydrogens, self.labels = QCheckBox("Hydrogens"), QCheckBox("Element labels"); self.hydrogens.setChecked(True)
         reset = QPushButton("Reset view"); reset.clicked.connect(self.view.reset)
-        self.drawing = SvgView()
-        self.no_drawing = QLabel("No 2D drawing for this structure."); self.no_drawing.setObjectName("pagesub"); self.no_drawing.setWordWrap(True); self.no_drawing.hide()
-        self.details_btn = QPushButton("SCOPE details…"); self.details_btn.setToolTip("SCOPE's own description of the system, in a window of its own"); self.details_dialog, self.title = None, ""
-        card = QWidget(); cl = QVBoxLayout(card); cl.setContentsMargins(12, 4, 4, 4)
+        self.drawing, self.no_drawing, self.details_btn, self.details_dialog, self.title = None, None, None, None, ""
         form = QFormLayout(); form.addRow("Show", self.chooser); form.addRow("Formula", self.formula); form.addRow("Atoms", self.atoms); form.addRow("Charge, spin", self.charge)
         toggles = QHBoxLayout(); [toggles.addWidget(w) for w in (self.hydrogens, self.labels, reset)]; toggles.addStretch(1)
-        cl.addLayout(form); cl.addLayout(toggles); cl.addWidget(self.drawing, 1); cl.addWidget(self.no_drawing); cl.addWidget(self.origin); cl.addWidget(self.details_btn)
-        split = QSplitter(Qt.Horizontal); split.addWidget(self.view); split.addWidget(card); split.setStretchFactor(0, 3); split.setStretchFactor(1, 2)
-        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.addWidget(split)
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0)
+        if three_d_only:
+            heading = QLabel("Molecule View"); heading.setObjectName("detailtitle")
+            lay.addWidget(heading); lay.addLayout(form); lay.addLayout(toggles); lay.addWidget(self.origin)
+            lay.addWidget(self.view, 1)
+            self.origin.hide()
+        else:
+            self.drawing = SvgView()
+            self.no_drawing = QLabel("No 2D drawing for this structure."); self.no_drawing.setObjectName("pagesub"); self.no_drawing.setWordWrap(True); self.no_drawing.hide()
+            self.details_btn = QPushButton("SCOPE details…"); self.details_btn.setToolTip("SCOPE's own description of the system, in a window of its own")
+            self.details_btn.clicked.connect(self.open_details)
+            card = QWidget(); cl = QVBoxLayout(card); cl.setContentsMargins(12, 4, 4, 4)
+            cl.addLayout(form); cl.addLayout(toggles); cl.addWidget(self.drawing, 1); cl.addWidget(self.no_drawing); cl.addWidget(self.origin); cl.addWidget(self.details_btn)
+            split = QSplitter(Qt.Horizontal); split.addWidget(self.view); split.addWidget(card); split.setStretchFactor(0, 3); split.setStretchFactor(1, 2)
+            lay.addWidget(split)
         self.chooser.currentIndexChanged.connect(self.show_index); self.hydrogens.toggled.connect(self.toggle); self.labels.toggled.connect(self.toggle)
-        self.details_btn.clicked.connect(self.open_details); theme.on_change(self.redraw)
+        theme.on_change(self.redraw)
 
     def set_structures(self, structures: list, details: str="", title: str="") -> None:
         self.structures, self.details_text, self.title = structures, details, title
@@ -137,10 +145,16 @@ class StructurePanel(QWidget):
         self.chooser.setEnabled(len(structures) > 1); self.show_index(0 if structures else -1)
 
     def clear(self, message: str="", details: str="") -> None:
-        self.set_structures([], details); self.origin.setText(message)
+        self.set_structures([], details); self.show_origin(message)
+
+    def show_origin(self, message: str) -> None:
+        """In the 3D-only layout, gives provenance or an empty-view message space only when needed."""
+        self.origin.setText(message)
+        if self.drawing is None: self.origin.setVisible(bool(message))
 
     def open_details(self) -> None:
         """Opens SCOPE's description of the system in its own window (one at a time, updated if already open)."""
+        if self.details_btn is None: return
         text = self.details_text or "Nothing to show: select a system."
         if self.details_dialog is None: self.details_dialog = DetailsDialog(self.window(), "", text)
         self.details_dialog.setWindowTitle(f"SCOPE details — {self.title}" if self.title else "SCOPE details"); self.details_dialog.text.setPlainText(text)
@@ -153,17 +167,23 @@ class StructurePanel(QWidget):
     def show_index(self, index: int) -> None:
         s = self.structures[index] if 0 <= index < len(self.structures) else None
         self.view.set_structure(s)
-        if s is None: self.formula.setText("—"); self.atoms.setText("—"); self.charge.setText("—"); self.drawing.load(QByteArray()); self.drawing.hide(); self.origin.setText(""); return
+        if s is None:
+            self.formula.setText("—"); self.atoms.setText("—"); self.charge.setText("—"); self.show_origin("")
+            if self.drawing is not None: self.drawing.load(QByteArray()); self.drawing.hide(); self.no_drawing.hide()
+            return
         self.formula.setText(s.formula); self.atoms.setText(f"{len(s.labels)}  ({len(s.bonds)} bonds)")
         self.charge.setText(", ".join(x for x in ((f"{s.charge:+d}" if isinstance(s.charge, int) and s.charge else ("0" if s.charge == 0 else "")), (str(s.spin) if s.spin is not None else "")) if x) or "not set")
-        self.origin.setText("As SCOPE holds it in the system file: atoms, coordinates and the bonds SCOPE perceived." if s.origin == "system" else "From the .xyz file (no system file could be read): bonds guessed from distances.")
+        if s.origin != "system": self.show_origin("From the .xyz file (no system file could be read): bonds guessed from distances.")
+        else: self.show_origin("As SCOPE holds it in the system file: atoms, coordinates and the bonds SCOPE perceived." if self.drawing is not None else "")
         self.redraw()
 
     def toggle(self) -> None:
         self.view.show_h, self.view.show_labels = self.hydrogens.isChecked(), self.labels.isChecked(); self.view.update()
 
     def redraw(self) -> None:
-        s = self.current(); self.view.update()
+        self.view.update()
+        if self.drawing is None: return
+        s = self.current()
         svg, note = structure.drawing_svg(s, 360, 260, dark=theme.mode() == "dark", frame=self.view.frame) if s else ("", "")
         self.drawing.setVisible(bool(svg)); self.no_drawing.setVisible(bool(s) and (not svg or bool(note)))
         self.no_drawing.setText(note if svg else "No 2D drawing for this structure.")

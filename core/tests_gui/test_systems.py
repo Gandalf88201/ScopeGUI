@@ -2,6 +2,7 @@
 import glob
 import os
 import time
+from pathlib import Path
 import pytest
 
 from scope.gui import backend, results, systems
@@ -100,6 +101,26 @@ def test_atomic_values_are_summed(local, tmp_path):
     assert [(r.label, r.charge) for r in rows] == [("O", -1), ("H", 1), ("H", 0)] and rows[0].neighbours == [1, 2] and rows[1].neighbours == [0]
     with pytest.raises(ValueError, match="atoms"): systems.set_charge_spin(env, "water", "water", charges=[0], spins=[0])
 
+def test_source_totals_save_parity_conflicts_and_keep_other_atomic_values(local, tmp_path):
+    env, _ = local
+    methyl_file = systems.create_system(env, "radical", [(xyz(tmp_path, "me.xyz", METHYL), "methyl")])
+    systems.set_charge_spin(env, "water", "water", charges=[-1, 1, 0], spins=[0, 1, 1])
+    water_file = results.system_file(env, "water")
+    before = results.fingerprint(water_file), results.fingerprint(methyl_file)
+    with pytest.raises(KeyError, match="missing"):
+        systems.set_source_totals(env, {"water": ["water"], "radical": ["missing"]}, spin=0)
+    assert (results.fingerprint(water_file), results.fingerprint(methyl_file)) == before
+
+    systems.set_source_totals(env, {"water": ["water"]}, charge=2)
+    src = systems.find_source(reload(env, "water"), "water")
+    assert [a.charge for a in src.atoms] == [2, 0, 0] and [a.spin for a in src.atoms] == [0, 1, 1]
+    systems.set_source_totals(env, {"water": ["water"], "radical": ["methyl"]}, spin=2)
+    methyl = systems.read_tree(methyl_file).sources[0]
+    assert (methyl.spin, methyl.origin, methyl.parity_ok) == (2, "default", False)
+    systems.set_charge_spin(env, "water", "water", charges=[-1, 1, 0], spins=[0, 1, 1])
+    systems.set_source_totals(env, {"water": ["water"]}, spin=0)
+    assert [a.charge for a in systems.find_source(reload(env, "water"), "water").atoms] == [-1, 1, 0]
+
 def test_qe_needs_neutral_states(local):
     env, info = local
     systems.set_charge_spin(env, "water", "water", charge=-2, spin=0)
@@ -118,33 +139,39 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 def test_systems_page_tree_and_the_item_window(local, tmp_path):
-    """Point 3: the tree has numbers for Charge and Spin, no 'What' column, and colours (system bold, source blue, state green).
-    Point 4: a double-click opens the item's window (SCOPE's __repr__, the structure, charge and spin with their buttons)."""
+    """The tree shows systems and sources. The details window still offers the source's states."""
     app = qapp(); from scope.gui.window import MainWindow
     from scope.gui import theme
     env, info = local
     systems.add_source_xyz(env, "water", xyz(tmp_path, "me.xyz", METHYL), "methyl")
     win = MainWindow(); win.session.set_environment(env, info); tab = win.sys_tab
-    assert [tab.tree.headerItem().text(i) for i in range(tab.tree.columnCount())] == ["System / Source / State", "Charge", "Spin (2S)", "Formula · used by / holds"]
+    assert [tab.tree.headerItem().text(i) for i in range(tab.tree.columnCount())] == ["System / Source", "Charge", "Spin (2S)", "Formula · used by"]
     top = tab.tree.topLevelItem(0); top.setExpanded(True); app.processEvents()
     kids = [top.child(i).text(0) for i in range(top.childCount())]
-    assert top.text(0) == "water" and kids == ["water", "methyl"] and top.child(0).child(0).text(0) == "initial"
+    assert top.text(0) == "water" and kids == ["water", "methyl"] and all(top.child(i).childCount() == 0 for i in range(top.childCount()))
     methyl = top.child(1); c = theme.colors()
     assert (methyl.text(1), methyl.text(2)) == ("0", "0") and top.font(0).bold() and not tab.tree.expandsOnDoubleClick()
-    assert methyl.foreground(0).color().name() == c["accent"].lower() and methyl.child(0).foreground(0).color().name() == c["ok"].lower()
+    assert top.child(0).foreground(0).color().name() == c["accent"].lower()
+    assert methyl.foreground(0).color().name() == c["err"].lower()
     assert methyl.foreground(1).color().name() == c["err"].lower() and "cannot have" in methyl.toolTip(2)                       # 9 electrons and 2S = 0
     assert top.child(0).foreground(1).color().name() == c["warn"].lower() and "Not confirmed" in top.child(0).toolTip(1)
     d = tab.open_item(methyl); app.processEvents(); p = d.panel
     assert d.parent() is tab and "methyl" in d.windowTitle() and d.text.toPlainText().strip() and d.structure.chooser.currentText().startswith("methyl")
+    assert d.structure.view.isVisibleTo(d.structure) and d.structure.drawing is None and d.structure.details_btn is None
+    assert d.identity.text() == "Source <b>methyl</b> of System <b>water</b>"
+    grid = d.layout().itemAt(0).layout()
+    assert grid.cellRect(0, 0).bottom() == grid.cellRect(0, 1).bottom() and grid.cellRect(1, 0).top() == grid.cellRect(1, 1).top()
+    assert grid.cellRect(0, 0).height() > grid.cellRect(1, 0).height()
+    assert d.controls_scroll.horizontalScrollBar().maximum() == 0
     assert p.charge.isEnabled() and "import default" in p.origin.text() and "cannot have" in p.parity.text() and not p.save_btn.isEnabled()
     p.spin.setValue(1); assert p.save_btn.isEnabled(); p.save(); app.processEvents()
     assert "Set or confirmed by you" in d.panel.origin.text() and d.panel.info.spin == 1                                     # the window read the system again
     assert systems.find_source(reload(env, "water"), "methyl").spin == 1
     methyl = next(top.child(i) for i in range(top.childCount()) if top.child(i).text(0) == "methyl")
     assert methyl.text(2) == "1" and methyl.foreground(1).color().name() != c["warn"].lower()                                  # the tree follows
+    assert methyl.foreground(0).color().name() == c["accent"].lower()
+    assert d.structure.chooser.findText("methyl · initial") >= 0
     d.close()
-    s = tab.open_item(methyl.child(0)); app.processEvents()
-    assert "initial" in s.windowTitle() and s.structure.chooser.currentText() == "methyl · initial" and s.panel is not None; s.close()
 
 def test_create_system_and_add_source_from_the_page(local, tmp_path, monkeypatch):
     app = qapp(); from PySide6.QtWidgets import QInputDialog, QMessageBox, QFileDialog
@@ -168,6 +195,134 @@ def test_create_system_and_add_source_from_the_page(local, tmp_path, monkeypatch
     assert [s.name for s in systems.read_tree(results.system_file(env, "pair")).sources] == ["radical"] and any("Added 'radical'" in m for m in shown)
     assert os.path.isfile(os.path.join(info.sources_path, "pair", "radical.xyz"))
 
+def test_system_toolbar_reflows_and_checkboxes_toggle_groups(local, tmp_path):
+    app = qapp()
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from scope.gui.systems_view import SystemsTab
+    from scope.gui.window import Session
+
+    env, info = local
+    systems.create_system(env, "other")
+    systems.add_source_xyz(env, "water", xyz(tmp_path, "second.xyz", WATER), "second")
+    tab = SystemsTab(Session()); tab.session.set_environment(env, info); tab.resize(900, 400); tab.show(); app.processEvents()
+    def x(widget): return widget.mapTo(tab, widget.rect().topLeft()).x()
+    assert x(tab.system_info_btn) - x(tab.systems_btn) - tab.systems_btn.width() <= 3
+    assert x(tab.source_info_btn) - x(tab.sources_btn) - tab.sources_btn.width() <= 3
+    assert x(tab.refresh_btn) - x(tab.source_info_btn) - tab.source_info_btn.width() >= 40
+    tab.resize(350, 400); app.processEvents()
+    assert tab.refresh_btn.mapTo(tab, tab.refresh_btn.rect().topLeft()).y() > tab.systems_btn.mapTo(tab, tab.systems_btn.rect().topLeft()).y()
+    tab.expand_all(); app.processEvents()
+    other, water = tab.tree.topLevelItem(0), tab.tree.topLevelItem(1)
+    def double(item):
+        point = tab.tree.checkbox_rect(item).center()
+        QTest.mouseClick(tab.tree.viewport(), Qt.LeftButton, pos=point)
+        QTest.mouseDClick(tab.tree.viewport(), Qt.LeftButton, pos=point)
+    double(water.child(0))
+    assert tab.checked_items() == ([], {"water": ["water", "second"]}) and not tab.archive_btn.isEnabled()
+    double(water.child(1))
+    assert tab.checked_items() == ([], {})
+    double(water)
+    assert tab.checked_items() == (["other", "water"], {}) and tab.archive_btn.isEnabled()
+    double(other)
+    assert tab.checked_items() == ([], {}) and not tab.remove_btn.isEnabled() and tab.dialog is None
+    tab.close()
+
+def test_system_tree_modifier_clicks_check_ranges_and_individual_rows(local, tmp_path):
+    app = qapp()
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from scope.gui.systems_view import SystemsTab
+    from scope.gui.window import Session
+
+    env, info = local
+    for name in ("alpha", "beta", "gamma"): systems.create_system(env, name)
+    for name in ("second", "third"): systems.add_source_xyz(env, "water", xyz(tmp_path, f"{name}.xyz", WATER), name)
+    tab = SystemsTab(Session()); tab.session.set_environment(env, info); tab.resize(900, 400); tab.show(); tab.expand_all(); app.processEvents()
+    alpha, beta, gamma, water = [tab.tree.topLevelItem(i) for i in range(4)]
+    def click(item, modifiers=Qt.NoModifier, checkbox=False):
+        area = tab.tree.checkbox_rect(item)
+        p = area.center() if checkbox else QPoint(area.right() + 10, area.center().y())
+        QTest.mouseClick(tab.tree.viewport(), Qt.LeftButton, modifiers, p)
+    click(alpha); click(gamma, Qt.ShiftModifier)
+    assert tab.checked_items() == (["alpha", "beta", "gamma"], {})
+    click(beta, Qt.ControlModifier, checkbox=True)
+    assert tab.checked_items() == (["alpha", "gamma"], {})
+    click(water, Qt.ControlModifier | Qt.ShiftModifier)
+    assert tab.checked_items() == (["alpha", "beta", "gamma", "water"], {})
+    click(water, Qt.MetaModifier)
+    assert tab.checked_items() == (["alpha", "beta", "gamma"], {})
+    click(water.child(0), checkbox=True); click(water.child(2), Qt.ShiftModifier)
+    assert tab.checked_items() == (["alpha", "beta", "gamma"], {"water": ["water", "second", "third"]})
+    click(water.child(1), Qt.ShiftModifier, checkbox=True)
+    assert tab.checked_items() == (["alpha", "beta", "gamma"], {"water": ["water", "second"]})
+    tab.close()
+
+def test_header_bulk_totals_warn_and_save_only_checked_sources(local, tmp_path, monkeypatch):
+    app = qapp()
+    from PySide6.QtCore import Qt, QThreadPool
+    from PySide6.QtTest import QTest
+    from scope.gui import theme
+    from scope.gui.systems_view import SourceTotalsDialog, SystemsTab
+    from scope.gui.window import Session
+
+    env, info = local
+    for name in ("second", "third"): systems.add_source_xyz(env, "water", xyz(tmp_path, f"{name}.xyz", WATER), name)
+    tab = SystemsTab(Session()); tab.session.set_environment(env, info); tab.resize(800, 400); tab.show(); app.processEvents()
+    top = tab.tree.topLevelItem(0)
+    charge, spin = tab.header.buttons[1], tab.header.buttons[2]
+    top.setCheckState(0, Qt.Checked)
+    assert not charge.isEnabled() and not spin.isEnabled()
+    for i in (0, 1): top.child(i).setCheckState(0, Qt.Checked)
+    assert charge.isEnabled() and spin.isEnabled() and charge.width() > 0 and charge.height() > 0
+
+    states, labels = [], []
+    def fill(dialog):
+        states.append(dialog.save_btn.isEnabled())
+        labels.append(dialog.mult.text())
+        dialog.charge.setText("-")
+        states.append(dialog.save_btn.isEnabled())
+        dialog.spin.setText("4")
+        labels.append(dialog.mult.text())
+        dialog.charge.setText("1")
+        dialog.spin.clear()
+        states.append((dialog.parity.property("kind"), dialog.parity.text(), dialog.save_btn.isEnabled()))
+        dialog.spin.setText("1")
+        labels.append(dialog.mult.text())
+        states.append((dialog.parity.text(), dialog.save_btn.isEnabled()))
+        dialog.spin.clear()
+        labels.append(dialog.mult.text())
+        return dialog.save_btn.isEnabled()
+    monkeypatch.setattr(SourceTotalsDialog, "exec", fill)
+    QTest.mouseClick(charge, Qt.LeftButton)
+    assert states == [False, False, ("err", "Sources incompatible with that Charge/Spin combination have been detected:\nwater / water\nwater / second", True), ("", True)]
+    assert labels == ["", "multiplicity 5 (quintet)", "multiplicity 2 (doublet)", ""]
+    assert QThreadPool.globalInstance().waitForDone(3000)
+    app.processEvents()
+    assert tab.checked_items() == (["water"], {"water": ["water", "second"]})
+    assert [(s.charge, s.spin, s.parity_ok) for s in systems.read_tree(results.system_file(env, "water")).sources] == [(1, 0, False), (1, 0, False), (0, 0, True)]
+    top = tab.tree.topLevelItem(0); c = theme.colors()
+    assert all(top.child(i).foreground(col).color().name() == c["err"].lower() for i in (0, 1) for col in (0, 1, 2))
+    assert top.child(2).foreground(0).color().name() == c["accent"].lower()
+    tab.close()
+
+def test_archive_can_be_imported_with_its_source_files_and_branch_results(local):
+    from scope.read_write import load_binary
+
+    env, info = local
+    system = reload(env, "water")
+    branch = system.add_branch("original"); branch.set_status("finished"); system.save()
+    output = Path(branch.path) / "opt.log"; output.write_text("saved output")
+    archive = Path(systems.retire_system(info, "water", archive=True))
+    binary = archive / "Systems" / "water" / "water.npy"
+    original = binary.read_bytes()
+    assert not output.exists()
+    assert systems.import_system(env, str(binary), load_binary(str(binary))) == "water"
+    assert output.read_text() == "saved output" and binary.read_bytes() == original
+    assert Path(info.sources_path, "water", "water.xyz").is_file()
+    assert Path(info.systems_path, "water", "original_FINISHED").is_file()
+    with pytest.raises(FileExistsError): systems.import_system(env, str(binary), load_binary(str(binary)))
+
 def test_rdkit_and_cell2mol_sources(local, tmp_path):
     """Point 2 of the code owner: a source can be an XYZ, a cell2mol cell (with its .cif, as scope_sco needs) or an RDKit molecule."""
     import pickle
@@ -182,7 +337,7 @@ def test_rdkit_and_cell2mol_sources(local, tmp_path):
     with pytest.raises(ValueError, match="implicit"): systems.add_source(env, "mix", "rdkit", str(tmp_path / "flat.pkl"), "flat")
     with pytest.raises(ValueError, match="pickled RDKit"): systems.add_source(env, "mix", "rdkit", xyz(tmp_path, "w.xyz", WATER), "w")
     with pytest.raises(ValueError, match="XYZ"): systems.add_source(env, "mix", "xyz", str(tmp_path / "flat.pkl"), "f2")
-    with pytest.raises(ValueError, match=".cif"): systems.add_source(env, "mix", "cell2mol", str(tmp_path / "flat.pkl"), "c")             # a cell2mol cell needs its .cif
+    with pytest.raises(ValueError, match="cell2mol cell"): systems.add_source(env, "mix", "cell2mol", str(tmp_path / "flat.pkl"), "c")
     gmol = os.path.join(os.environ.get("SCOPE_TUTORIALS", ""), "Data", "1-Tutorial_1", "Sources", "ABITEM", "Cell_ABITEM.gmol")
     if not os.path.isfile(gmol): pytest.skip("set SCOPE_TUTORIALS to the Scope_Tutorials folder for the cell2mol part")
     pytest.importorskip("cell2mol")
@@ -192,6 +347,8 @@ def test_rdkit_and_cell2mol_sources(local, tmp_path):
     cell = systems.find_source(reload(env, "mix"), "abitem")
     assert cell.object_type == "cell" and cell.cif.path == os.path.join(info.sources_path, "mix", "abitem", "ABITEM.cif") and cell.gui_source_format == "cell2mol"
     assert sorted(os.listdir(os.path.join(info.sources_path, "mix", "abitem"))) == ["ABITEM.cif", "Cell_ABITEM.gmol"]                  # the folder scope_sco reads
+    assert systems.add_source(env, "mix", "cell2mol", str(folder / "Cell_ABITEM.gmol"), "without_cif") == "without_cif"
+    assert not hasattr(systems.find_source(reload(env, "mix"), "without_cif"), "cif")
 
 CIF = """data_ABITEM
 _journal_year 2020

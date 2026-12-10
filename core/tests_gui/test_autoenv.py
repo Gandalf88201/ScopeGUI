@@ -73,7 +73,8 @@ def test_loop_guard_and_opt_out_stop_the_bootstrap(private, monkeypatch):
     monkeypatch.delenv(gui_env.LOOP_GUARD); monkeypatch.setenv("SCOPE_GUI_NO_ENV", "1")
     assert gui_env.ensure_gui_python(["gui"], log=messages.append) == 1 and "SCOPE_GUI_NO_ENV" in messages[-1] and not private.exists()
 
-def test_scope_gui_without_pyside6_builds_then_restarts_inside_the_environment(private, tmp_path, monkeypatch):
+@pytest.mark.parametrize("flag", ["--check", "--foreground"])
+def test_scope_gui_without_pyside6_builds_then_restarts_inside_the_environment(private, monkeypatch, flag):
     from scope.cli.gui import gui
     import argparse
     seen = {}
@@ -81,8 +82,8 @@ def test_scope_gui_without_pyside6_builds_then_restarts_inside_the_environment(p
     monkeypatch.setattr(gui_env, "build", lambda log=print: "/fake/private/python")
     monkeypatch.setattr(gui_env, "relaunch", lambda py, argv: seen.update(py=py, argv=argv) or 0)
     with pytest.raises(SystemExit) as stop:
-        gui(argparse.Namespace(env_path="/x/env.npy", reset_env=False, check=True))
-    assert stop.value.code == 0 and seen == {"py": "/fake/private/python", "argv": ["gui", "-n", "/x/env.npy", "--check"]}
+        gui(argparse.Namespace(env_path="/x/env.npy", reset_env=False, check=flag == "--check", foreground=flag == "--foreground"))
+    assert stop.value.code == 0 and seen == {"py": "/fake/private/python", "argv": ["gui", "-n", "/x/env.npy", flag]}
 
 def test_reset_env_removes_our_environment_and_refuses_a_foreign_folder(private, tmp_path, monkeypatch):
     from scope.cli.gui import gui
@@ -90,8 +91,9 @@ def test_reset_env_removes_our_environment_and_refuses_a_foreign_folder(private,
     monkeypatch.setattr(gui_env, "pyside_available", lambda: False)
     monkeypatch.setattr(gui_env, "ensure_gui_python", lambda argv, log=print: 0)             # only the reset is under test
     gui_env.build(requirement=fake_wheel(tmp_path), log=lambda m: None)
-    with pytest.raises(SystemExit): gui(argparse.Namespace(env_path=None, reset_env=True, check=False))
+    args = argparse.Namespace(env_path=None, reset_env=True, check=False, foreground=False)
+    with pytest.raises(SystemExit): gui(args)
     assert not private.exists()
     private.mkdir(parents=True); (private / "mine.txt").write_text("keep")
-    with pytest.raises(SystemExit) as stop: gui(argparse.Namespace(env_path=None, reset_env=True, check=False))
+    with pytest.raises(SystemExit) as stop: gui(args)
     assert stop.value.code == 1 and (private / "mine.txt").exists()

@@ -7,17 +7,19 @@ is one Source inside one Branch; a job reads one State of its source (istate) an
 Charge and spin belong to the atoms in SCOPE: the total of a source is the sum of its atoms' values, and every state of the source
 uses that total. An .xyz carries neither, so an imported source starts with every atom at charge 0 and spin 0 (an RDKit molecule brings its
 formal charges and radicals). Those values are shown as unconfirmed until the user confirms or changes them (the source then carries
-gui_charge_spin = 'user'). Sources come from XYZ files, cell2mol cells (with their .cif) or RDKit molecules: see FORMATS.
+gui_charge_spin = 'user'). Sources come from XYZ files, cell2mol cells or RDKit molecules: see FORMATS.
 
 Reading a system file loads a Python pickle: only files the user created or trusts are read (the same rule as the rest of the GUI).
-Every change goes through edit(): it refuses while a run of the system is active here, keeps a copy of the file first, and saves.
+Source edits go through edit(): it refuses while a local run is active, keeps a copy of the file first, and saves.
 """
 import os
 import shutil
+import tempfile
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from scope.gui import backend
 
@@ -93,6 +95,14 @@ def spin_parity_ok(electrons: "int | None", charge: "int | None", spin: "int | N
 def lowest_spin(electrons: int, charge: int) -> int:
     """The lowest 2S that agrees with the electron count: 0 for an even count, 1 for an odd one."""
     return (electrons - charge) % 2
+
+def charge_spin_problem(electrons: "int | None", charge: "int | None", spin: "int | None") -> str:
+    """Describes an incompatible charge and 2S, or returns an empty string."""
+    if charge is None or spin is None: return "Enter a charge and a spin (2S) for this source."
+    if spin < 0: return "The spin (2S, alpha minus beta electrons) cannot be negative."
+    if spin_parity_ok(electrons, charge, spin) is not False: return ""
+    low = lowest_spin(electrons, charge)
+    return f"{electrons - charge} electrons cannot have 2S = {spin}: use 2S = {low}, {low + 2}, …"
 
 def atoms_of(source: object) -> list:
     if not hasattr(source, "atoms"):
@@ -226,6 +236,96 @@ def edit(env: object, system: str, env_path: str=""):
     path = results.system_file(env, system)
     backup(path)
     obj.save(path)
+    if obj.should_save: raise OSError(f"Could not save {path}")
+
+SYSTEM_FOLDERS = (("Systems", "systems_path"), ("Sources", "sources_path"), ("Computations", "computations_path"))
+
+def import_folder(filepath: str, system: object, label: str, attr: str) -> str:
+    """Finds a companion folder in the saved system's project or archive before using its recorded path."""
+    folder = Path(filepath).absolute().parent
+    if folder.name == system.name and folder.parent.name.lower() == "systems":
+        adjacent = folder.parent.parent / label / system.name
+        if adjacent.is_dir(): return str(adjacent)
+    return getattr(system, attr, "") or ""
+
+def import_system(env: object, filepath: str, system: object, computations: str="") -> str:
+    """Copies a saved System and available project files into another environment and adapts the copy's paths."""
+    from scope.read_write import save_binary
+
+    name = getattr(system, "name", "")
+    if getattr(system, "object_type", "") != "system" or not isinstance(name, str) or not backend.SAFE_NAME.fullmatch(name):
+        raise ValueError("Choose a saved SCOPE System with a valid system name.")
+    origins = {"Sources": import_folder(filepath, system, "Sources", "sources_path"),
+               "Computations": computations or import_folder(filepath, system, "Computations", "computations_path")}
+    if system.branches and not os.path.isdir(origins["Computations"] or ""): raise ValueError("Choose the folder containing this system's computations.")
+    destinations = {label: os.path.join(getattr(env, attr), name) for label, attr in SYSTEM_FOLDERS}
+    for folder in destinations.values():
+        if os.path.lexists(folder): raise FileExistsError(f"'{name}' already has a folder here: {folder}")
+        if any(os.path.isdir(src) and Path(folder).resolve().is_relative_to(Path(src).resolve()) for src in origins.values()):
+            raise ValueError(f"The destination must be outside the original source and computation folders: {folder}")
+    with ExitStack() as stack:
+        staged = {}
+        for label, dest in destinations.items():
+            parent = os.path.dirname(dest); os.makedirs(parent, exist_ok=True)
+            stage = stack.enter_context(tempfile.TemporaryDirectory(prefix=".scope-import-", dir=parent))
+            staged[label] = os.path.join(stage, name)
+            original = origins.get(label) or ""
+            if os.path.isdir(original): shutil.copytree(original, staged[label], symlinks=True)
+            else: os.mkdir(staged[label])
+
+        original_dir = os.path.dirname(os.path.abspath(filepath))
+        markers = [f"{branch.name}_{status}" for branch in system.branches for status in ("FINISHED", "TERMINATED")]
+        for marker in markers:
+            if not backend.SAFE_NAME.fullmatch(marker): continue
+            src = os.path.join(original_dir, marker)
+            if os.path.isfile(src): shutil.copy2(src, os.path.join(staged["Systems"], marker))
+
+        published = []
+        try:
+            for label in ("Sources", "Computations", "Systems"):
+                dest = destinations[label]
+                if os.path.lexists(dest): raise FileExistsError(f"'{name}' already has a folder here: {dest}")
+                if label == "Systems":
+                    if not system.set_paths_from_environment(env, create_folders=False): raise ValueError("Could not adapt the system paths.")
+                    system.should_save = False
+                    if not save_binary(system, os.path.join(staged[label], f"{name}.npy")): raise OSError(f"Could not save '{name}'.")
+                os.rename(staged[label], dest); published.append(label)
+        except Exception:
+            for label in reversed(published): os.rename(destinations[label], staged[label])
+            raise
+    return name
+
+def retire_system(info: object, name: str, archive: bool) -> str:
+    """Moves a system's three local folders into a recoverable Archive or Trash entry."""
+    from scope.gui.notebooks import project_folder
+
+    if not backend.SAFE_NAME.fullmatch(name): raise ValueError(f"Invalid system name: {name}")
+    why = edit_blocked(info.filepath, name)
+    if why: raise ValueError(why)
+    parts = [(label, os.path.join(getattr(info, attr), name)) for label, attr in SYSTEM_FOLDERS]
+    parts = [(label, path) for label, path in parts if os.path.lexists(path)]
+    if not parts: raise FileNotFoundError(f"No local folders found for '{name}'.")
+    target = os.path.join(project_folder(info), "Archive" if archive else "Trash", f"{name}-{stamp()}")
+    if any(os.path.islink(path) or not os.path.isdir(path) for _, path in parts): raise ValueError(f"'{name}' has a project folder that is not an ordinary directory.")
+    if any(Path(target).resolve().is_relative_to(Path(src).resolve()) for _, src in parts):
+        raise ValueError("The Archive or Trash folder must be outside the system's folders.")
+    os.makedirs(target)
+    moved = []
+    try:
+        for label, src in parts:
+            dest = os.path.join(target, label, name)
+            os.makedirs(os.path.dirname(dest))
+            shutil.move(src, dest); moved.append((src, dest))
+    except Exception:
+        for src, dest in reversed(moved): shutil.move(dest, src)
+        raise
+    return target
+
+def remove_sources(env: object, system: str, names: list, env_path: str="") -> None:
+    """Removes the given sources from a System and backs up the old system file."""
+    with edit(env, system, env_path) as obj:
+        for name in names: find_source(obj, name)
+        for name in names: obj.remove_source(name)
 
 def check_source_name(name: str) -> str:
     name = name.strip().lower().replace(" ", "_")
@@ -234,7 +334,7 @@ def check_source_name(name: str) -> str:
 
 ## The formats a source can come from. The user says which one (a file's extension proves nothing: a pickle can have any name).
 FORMATS = (("xyz",      "XYZ coordinates (.xyz text file)"),
-           ("cell2mol", "cell2mol cell (.gmol, a pickled Cell) with its .cif"),
+           ("cell2mol", "cell2mol cell (.gmol, a pickled Cell)"),
            ("rdkit",    "RDKit molecule (a pickled Mol)"))
 FORMAT_LABELS = dict(FORMATS)
 
@@ -297,13 +397,11 @@ def read_rdkit_source(path: str) -> tuple:
     return Molecule(labels, coord), [int(a.GetFormalCharge()) for a in mol.GetAtoms()], [int(a.GetNumRadicalElectrons()) for a in mol.GetAtoms()]
 
 def read_cell2mol_source(gmol: str, cif: str, system: object) -> object:
-    """A SCOPE Cell from a cell2mol .gmol file and its .cif, as scope_sco's load_single_cell2mol_folder makes it (Cell_sco and its FeN6
-    molecules when the system is a System_sco). Raises ValueError with what is wrong."""
+    """Reads a cell2mol cell and attaches CIF metadata when supplied."""
     from scope.read_write import load_binary
     from scope.classes_cell import import_cell
     from scope.classes_cif import Cif
     name = os.path.basename(gmol)
-    if not cif: raise ValueError(f"{name}: a cell2mol cell needs its .cif file too (scope_sco reads both)")
     try: import cell2mol.tmcharge_common                                        # noqa: F401  (the classes the pickle refers to)
     except ImportError: raise ValueError("cell2mol is not installed in the Python of this window, so a cell2mol cell cannot be read") from None
     try: old = load_binary(gmol)
@@ -311,23 +409,25 @@ def read_cell2mol_source(gmol: str, cif: str, system: object) -> object:
     if not hasattr(old, "labels") or not (hasattr(old, "coord") or hasattr(old, "pos")): raise ValueError(f"{name} holds a {type(old).__name__}, not a cell2mol cell")
     cell = import_cell(old)
     if cell is None: raise ValueError(f"{name}: cell2mol flagged warnings while interpreting this cell (its warning_list), so SCOPE does not import it")
-    try: cif_obj = Cif(os.path.basename(cif), cif)
-    except Exception as exc: raise ValueError(f"SCOPE could not read {os.path.basename(cif)} as a .cif ({type(exc).__name__}: {exc})") from None
+    if cif:
+        try: cif_obj = Cif(os.path.basename(cif), cif)
+        except Exception as exc: raise ValueError(f"SCOPE could not read {os.path.basename(cif)} as a .cif ({type(exc).__name__}: {exc})") from None
     if type(system).__name__ == "System_sco":
         from scope_sco.sco_classes import convert_to_sco_cell
         cell = convert_to_sco_cell(cell)
         if cell is None: raise ValueError(f"{name}: scope_sco could not convert the cell")
         cell.get_FeN6_molecules(); cell.get_spin_and_phase_data()
-    cell.associate_cif(cif_obj); cif_obj.associate_cell(cell)
+    if cif: cell.associate_cif(cif_obj); cif_obj.associate_cell(cell)
     return cell
 
 def source_files(fmt: str, path: str, name: str, cif: str, folder: str) -> list:
-    """Where the files of a new source are copied: [(from, to)]. An XYZ or an RDKit file goes to <Sources>/<system>/<name>.<ext>; a cell2mol
-    cell and its .cif go to their own folder <Sources>/<system>/<name>/ (the layout scope_sco reads: Cell*.gmol next to the .cif)."""
+    """Lists the paths to copy for a source. Cell2mol cells and any CIF metadata go in a separate source folder."""
     if fmt == "cell2mol":
         base = os.path.basename(path); gmol = base if base.startswith("Cell") and base.endswith(".gmol") else f"Cell_{name}.gmol"
+        files = [(path, os.path.join(folder, name, gmol))]
+        if not cif: return files
         cbase = os.path.basename(cif); cifname = cbase if cbase.lower().endswith(".cif") else f"{name}.cif"
-        return [(path, os.path.join(folder, name, gmol)), (cif, os.path.join(folder, name, cifname))]
+        return files + [(cif, os.path.join(folder, name, cifname))]
     ext = ".xyz" if fmt == "xyz" else (os.path.splitext(path)[1] or ".pkl")
     return [(path, os.path.join(folder, f"{name}{ext}"))]
 
@@ -346,7 +446,8 @@ def attach_source(system: object, env: object, system_name: str, fmt: str, path:
     for src, dst in copies:
         if os.path.exists(dst) and os.path.abspath(src) != os.path.abspath(dst): raise ValueError(f"{dst} already exists; choose another source name")
     if fmt == "cell2mol":
-        obj.set_path(copies[0][1]); obj.cif.path = copies[1][1]
+        obj.set_path(copies[0][1])
+        if cif: obj.cif.path = copies[1][1]
     system.add_source(name, obj)
     added = find_source(system, name); added.gui_source_format = fmt
     if atomic: apply_atomic(added, *atomic)
@@ -383,13 +484,17 @@ def create_system(env: object, name: str, files: list=()) -> str:
     names = [check_source_name(f[1]) for f in files]
     if len(set(names)) != len(names): raise ValueError("Two files would get the same source name: " + ", ".join(sorted({n for n in names if names.count(n) > 1})))
     if os.path.exists(os.path.join(env.systems_path, name, f"{name}.npy")): raise ValueError(f"System '{name}' already exists: add the files as its sources instead")
-    for path, _, fmt, cif in files:                                         ## read everything first: nothing is created if one file is wrong
+    system = System(name)
+    for path, _, fmt, cif in files:
         if fmt == "xyz": read_xyz_source(path)
         elif fmt == "rdkit": read_rdkit_source(path)
-    system = System(name); system.set_paths_from_environment(env, create_folders=True)
+        elif fmt == "cell2mol": read_cell2mol_source(path, cif, system)
+        else: raise ValueError(f"Unknown format {fmt!r}")
+    system.set_paths_from_environment(env, create_folders=True)
     os.makedirs(os.path.join(env.sources_path, name), exist_ok=True)
     for (path, _, fmt, cif), src in zip(files, names): attach_source(system, env, name, fmt, path, src, cif)
     system.create_folders(); system.save()
+    if system.should_save: raise OSError(f"Could not save {system.system_file}")
     return system.system_file
 
 def default_name(xyz_path: str) -> str:
@@ -402,12 +507,13 @@ def metal_index(source: object) -> int:
         if getattr(a, "block", "") in METAL_BLOCKS: return i
     return 0
 
-def apply_totals(source: object, charge: int, spin: int) -> int:
-    """Sets the totals the safe way: every atom back to 0, then the whole charge and spin on one atom (the first metal, else atom 0).
-    SCOPE's own set_total_charge only overwrites atom 0, so atomic values already present would be added to it. Returns that atom's index."""
+def apply_totals(source: object, charge: "int | None", spin: "int | None") -> int:
+    """Puts each supplied total on the first metal, or atom 0, and zeros that property on the other atoms. Returns that atom's index."""
     atoms = atoms_of(source); where = metal_index(source)
-    for a in atoms: a.set_charge(0); a.set_spin(0)
-    atoms[where].set_charge(int(charge)); atoms[where].set_spin(int(spin))
+    if not atoms: raise ValueError("This source has no atoms.")
+    for i, a in enumerate(atoms):
+        if charge is not None: a.set_charge(int(charge) if i == where else 0)
+        if spin is not None: a.set_spin(int(spin) if i == where else 0)
     return where
 
 def apply_atomic(source: object, charges: list, spins: list) -> None:
@@ -423,14 +529,32 @@ def set_charge_spin(env: object, system: str, source: str, charge: "int | None"=
         new_q = sum(charges) if charges is not None else charge
         new_s = sum(spins) if spins is not None else spin
         if new_q is None or new_s is None: raise ValueError("Give both a charge and a spin")
-        if new_s < 0: raise ValueError("The spin (2S, alpha minus beta electrons) cannot be negative")
-        if not allow_parity and spin_parity_ok(electrons, new_q, new_s) is False:
-            raise ValueError(f"{electrons - new_q} electrons cannot have 2S = {new_s}: an {'even' if (electrons - new_q) % 2 == 0 else 'odd'} count needs an {'even' if (electrons - new_q) % 2 == 0 else 'odd'} 2S.")
+        problem = charge_spin_problem(None if allow_parity else electrons, new_q, new_s)
+        if problem: raise ValueError(problem)
         if charges is not None: apply_atomic(src, list(charges), list(spins))
         else: apply_totals(src, new_q, new_s)
         src.gui_charge_spin = "user"
         info = source_info(src)
     return info
+
+def set_source_totals(env: object, sources: dict, charge: "int | None"=None, spin: "int | None"=None, env_path: str="") -> None:
+    """Sets the supplied charge or 2S on selected sources, grouped by system name. Requires complete totals and a nonnegative 2S.
+    Electron-count parity is advisory for these edits."""
+    if charge is None and spin is None: raise ValueError("Enter a charge or a spin (2S).")
+    with ExitStack() as edits:
+        targets, problems = [], []
+        for system, names in sources.items():
+            obj = edits.enter_context(edit(env, system, env_path))
+            for name in names:
+                src = find_source(obj, name)
+                q, s = totals(src)
+                problem = charge_spin_problem(None, q if charge is None else charge, s if spin is None else spin) if atoms_of(src) else "This source has no atoms."
+                if problem: problems.append(f"{system} / {name}: {problem}")
+                targets.append(src)
+        if problems: raise ValueError("\n".join(problems))
+        for src in targets:
+            apply_totals(src, charge, spin)
+            if charge is not None and spin is not None: src.gui_charge_spin = "user"
 
 def confirm_defaults(env: object, system: str, source: str, env_path: str="") -> SourceInfo:
     """Marks the current charge and spin of a source as checked by the user, without changing them."""

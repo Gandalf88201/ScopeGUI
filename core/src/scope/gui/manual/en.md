@@ -23,6 +23,8 @@ Under the **SCOPE** title at the top of the left bar, a light shows whether SCOP
 
 Open the window with the launcher if you cloned the repository, or with `scope gui` if SCOPE is already installed in your own Python 3.12 environment.
 
+Once setup is complete, the command returns the terminal prompt and the window stays open, even if you close the terminal. The command prints the path to the GUI log. Add `--foreground` to see GUI messages in the terminal and keep the command running until you close the window.
+
 ### From a source checkout
 
 The launcher sits in the top folder of the repository. It prepares everything on the first start, so there is nothing to set up by hand.
@@ -93,7 +95,7 @@ A branch of your own (for instance a development branch that follows no branch o
 ## Quick start
 
 1. **Environment.** Choose a project folder, for instance `~/scope_project`, and press **Create local environment**.
-2. **Systems.** Press **Create System…**, then **Add Source…** and choose a molecule (or **Import .xyz ▾** to make a system from each `.xyz` in one go).
+2. **Systems.** Choose **Sources → Import XYZ…** and select a structure file to create a system.
 3. **Pipeline.** Press **New input…**, fill in the form and save. Add a second input for the next calculation and list the first one under *Requisites*.
 4. **Run.** Choose the system and press **Run**.
 5. **Cluster** (optional). Add your cluster, press **Test connection**, then upload, run and download.
@@ -206,36 +208,37 @@ The environment tells SCOPE where your files live. It records three folders:
 
 A system is the container for one molecule or crystal and everything calculated on it.
 
-The tree fills the page. It lists the systems found in the environment's Systems folder as **System → Source → State**: a system in **bold**, its sources in **blue**, their states in **green**. **Charge** and **Spin (2S)** are each source's totals, as numbers: amber when they were never confirmed, red when the spin cannot match the number of electrons (hover for the reason). The last column gives the formula and the branches that use the source, or, for a state, what it holds (geometry, energy, frequencies); on a system it says which branches are finished or terminated (SCOPE marks them with small files named `<branch>_FINISHED` and `<branch>_TERMINATED`).
+The tree lists each **system** in bold and its **sources** in blue. **Charge** and **Spin (2S)** are each source's totals: amber when they were never confirmed and red when the spin cannot match the electron count. Hover over a number to see why. The last column shows each source's formula and the branches that use it, or the branch status for a system.
 
-**Double-click** a system, a source or a state to open its window, as in the Pipeline: SCOPE's own description of it (what SCOPE prints for the object), its structure, and for a source or a state the charge and spin with the buttons that change them. Changes are saved at once and the tree follows.
+**Double-click** a system or source name to see its structure and states. In a source's window you can also set its charge and spin. **Expand all** and **Collapse all** show or hide the sources in the tree.
 
 ### The structure
 
-The right half of that window shows the structure SCOPE will compute, as SCOPE holds it in the system file: the atoms, their coordinates and the bonds SCOPE perceived.
+The right side shows the structure in an interactive ball-and-stick view. The left side shows SCOPE's description.
 
-- **3D view:** drag to rotate, scroll to zoom, double-click (or **Reset view**) to start again. The start view shows the molecule spread out as much as possible, turned the same way as the 2D drawing, so the two can be compared atom by atom. **Hydrogens** and **Element labels** switch what is drawn.
+- **3D view:** drag to rotate, scroll to zoom, double-click (or **Reset view**) to return to the starting orientation. **Hydrogens** and **Element labels** switch what is drawn.
 - **Show:** each source of the system and each of its states. A new system has one state, *initial*; after calculations, the geometries they produced (an optimised structure, for instance) appear here too, so you can compare them.
 - **Formula, atoms, charge and spin** are read from the system.
-- **2D drawing:** the same atoms and bonds drawn flat, with double bonds and aromatic rings when they can be worked out from the geometry and the charge. No atom is ever added: if the bond orders cannot be worked out (a missing hydrogen, a radical, a metal), every bond is drawn single and a line under the drawing says so. The drawing keeps its proportions at any size of the window. That line is also a useful warning that the structure may not be what you meant.
-- **SCOPE details…** opens SCOPE's own text description of the system (sources, branches, folders) in a separate window that you can resize, scroll and copy from. It is updated when you press the button again.
 
 > **Note.** If the system file cannot be read, the window shows the system's `.xyz` file instead, with bonds guessed from distances, and says so.
 
-### Create systems and add sources
+### Create or import
 
-- **Create System…** makes a new, empty system: you give only its name.
-- **Add Source…** adds a file to the selected system as a new source. You say which **format** the file is in; any file name is accepted, and the file is checked by reading it:
-  - **XYZ coordinates**: a text file with the number of atoms, a comment line, then one `Element x y z` line per atom.
-  - **cell2mol cell**: a `.gmol` file (a pickled cell2mol Cell) **and its `.cif`**, as `scope_sco` needs both. The window proposes the `.cif` found next to the `.gmol`. Both are copied to a folder of their own, `Sources/<system>/<source>/`, the layout `scope_sco` reads. A cell that cell2mol flagged with warnings is refused, as SCOPE does.
-  - **RDKit molecule**: a pickled RDKit `Mol` with 3D coordinates and explicit hydrogens (`Chem.AddHs(mol, addCoords=True)`). Each atom's formal charge and radical electrons become its charge and spin. Only the atoms and coordinates go into the system file.
+**Systems → Create…** makes an empty system. **Systems → Import saved system…** copies a System file and its computation folder into this project, along with source files when available. It adapts the saved paths to the current environment so you can run new branches. If the computation folder cannot be found, choose where you have it on this computer.
 
-  You confirm the name of the source (dots in the file name are kept). Refused while a run of that system is active on this computer; the previous system file is kept as `<system>.npy.bak-<time>`.
-- **Import .xyz ▾** is the quick way for `.xyz` files: **One new system per file** (each file becomes its own system, named after the file) or **One new system with these files as its sources** (you name the system; for instance `fe_hs.xyz` and `fe_ls.xyz` for the two spin states of one compound).
+The **Sources** menu accepts XYZ files, saved cell2mol cells, and pickled RDKit molecules with 3D coordinates and explicit hydrogens. If you have a CIF file, run cell2mol first. You can attach its original CIF as optional metadata when adding a cell to an existing system.
 
-Every file is copied into `Sources/<system>/`.
+A single selected file creates one system. With several files, choose one new system per file, one system for all files, or an existing system. To add one source to an existing system, check the system and choose **Sources → Add to checked system…**. Source files are copied to that system's Sources folder.
 
-> **Warning.** A cell2mol or RDKit file is a Python pickle: reading one can run code. Open only files you made or trust.
+> **Warning.** Saved systems, cell2mol cells and pickled RDKit molecules can run code when opened. Open only files you made or trust.
+
+### Archive or remove
+
+Click a checkbox to select that row. Click a starting row, then **Shift-click** to select a range of systems or of sources within one system. **Ctrl-click** (**Cmd-click** on macOS) toggles an individual row. Hold both keys to add a range to the existing selection.
+
+Double-click a system checkbox to select all systems or clear them when all are checked. Double-click a source checkbox to do the same for the sources of that system.
+
+**Archive…** moves the checked systems' local folders to the project's Archive folder. **Remove** moves checked systems to Trash and removes any other checked sources from their systems. Removing a source saves a backup of the system file and keeps the source and computation files.
 
 ### Charge and spin
 
