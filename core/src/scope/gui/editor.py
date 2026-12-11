@@ -25,17 +25,20 @@ class LinkDialog(QDialog):
 
 class ChainDialog(QDialog):
     """Links several jobs in a sequence (each waits for the one before it and starts from its result). The order can be changed by
-    dragging in the list; the preview shows every file that changes, and nothing is written until Save."""
-    def __init__(self, parent: QWidget, chain: list, reports: list, sources: "list | None"=None):
+    dragging in the list. A move supplies a fixed order and previews the changed settings."""
+    def __init__(self, parent: QWidget, chain: list, reports: list, sources: "list | None"=None, reorder_changes: "list | None"=None):
         from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem
         from PySide6.QtCore import Qt
-        super().__init__(parent); self.setWindowTitle("Chain jobs"); theme.fit(self, 860, 620)
+        super().__init__(parent); self.setWindowTitle("Move checked inputs" if reorder_changes is not None else "Chain jobs"); theme.fit(self, 860, 620)
         self.reports, self.sources, self.links = reports, sources, []
-        self.order = QListWidget(); self.order.setDragDropMode(QAbstractItemView.InternalMove); self.order.setMaximumHeight(150)
+        self.reorder_changes = reorder_changes
+        self.order = QListWidget(); self.order.setMaximumHeight(150)
+        if reorder_changes is None: self.order.setDragDropMode(QAbstractItemView.InternalMove)
         for r in chain:
-            it = QListWidgetItem(f"{r.job}   ·  branch {r.branch} · sources {r.workflow_label} · {r.software} {r.comp_type} · writes '{r.fstate}'"); it.setData(Qt.UserRole, r); self.order.addItem(it)
+            label = f"{r.job}   ·  {os.path.basename(r.path)}" if reorder_changes is not None else f"{r.job}   ·  branch {r.branch} · sources {r.workflow_label} · {r.software} {r.comp_type} · writes '{r.fstate}'"
+            it = QListWidgetItem(label); it.setData(Qt.UserRole, r); self.order.addItem(it)
         self.order.model().rowsMoved.connect(self.refresh)
-        intro = QLabel("Each job waits for the one above it and starts from its result. Drag the jobs to change the order."); intro.setWordWrap(True)
+        intro = QLabel("Review the new order and the changes to requisites and states." if reorder_changes is not None else "Each job waits for the one above it and starts from its result. Drag the jobs to change the order."); intro.setWordWrap(True)
         mono = QFont("Menlo"); mono.setStyleHint(QFont.Monospace)
         self.preview = QPlainTextEdit(); self.preview.setReadOnly(True); self.preview.setFont(mono)
         self.status = QLabel(); self.status.setWordWrap(True)
@@ -50,7 +53,9 @@ class ChainDialog(QDialog):
         return [self.order.item(i).data(Qt.UserRole) for i in range(self.order.count())]
 
     def refresh(self, *args) -> None:
-        try: self.links = backend.link_chain(self.chain(), self.reports, self.sources)
+        try:
+            self.links = ([link for link in self.reorder_changes if link.old_text != link.new_text] if self.reorder_changes is not None
+                          else backend.link_chain(self.chain(), self.reports, self.sources))
         except ValueError as exc:
             self.links = []; self.preview.setPlainText(""); self.status.setText(f"Cannot chain in this order: {exc}"); set_kind(self.status, "err"); self.save_btn.setEnabled(False); return
         blocks = [f"## {os.path.basename(l.path)}\n" + "\n".join(l.notes) + "\n" + "\n".join(l.diff) for l in self.links]

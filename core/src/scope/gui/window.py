@@ -6,10 +6,11 @@ window, output in a log file), so closing or crashing the window does not stop i
 import os
 import sys
 import time
-from PySide6.QtCore    import Qt, QObject, QThreadPool, QTimer, Signal
-from PySide6.QtGui     import QBrush, QColor, QGuiApplication, QPainter, QPalette, QPen, QPolygonF
+from fnmatch import fnmatchcase
+from PySide6.QtCore    import Qt, QCoreApplication, QEvent, QObject, QSignalBlocker, QThreadPool, QTimer, Signal
+from PySide6.QtGui     import QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtCore    import QPointF
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QFrame, QInputDialog, QMenu, QScrollArea, QStackedWidget, QComboBox, QFileDialog, QFormLayout, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
+from PySide6.QtWidgets import (QApplication, QBoxLayout, QButtonGroup, QCheckBox, QDialog, QFrame, QInputDialog, QMenu, QScrollArea, QSizePolicy, QStackedWidget, QComboBox, QFileDialog, QFormLayout, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget, QHeaderView, QAbstractItemView)
 from scope.gui import backend, theme, updates, workspaces
 from scope.gui.tasks import Task
@@ -61,6 +62,12 @@ class Session(QObject):
 
     def remove_inputs(self, paths: list) -> None:
         drop = set(paths); self.reports = [r for r in self.reports if r.path not in drop]
+        self.inputsChanged.emit()
+
+    def reorder_inputs(self, ordered_paths: list) -> None:
+        """Reloads a moved chain in execution order, keeping the positions of other inputs."""
+        paths = set(ordered_paths); moved = iter(backend.read_input(path) for path in ordered_paths)
+        self.reports = [next(moved) if r.path in paths else r for r in self.reports]
         self.inputsChanged.emit()
 
     def systems(self) -> list:
@@ -159,7 +166,6 @@ from scope.gui.systems_view import SystemsTab        # noqa: E402  (System -> So
 ### Pipeline tab ###
 ####################
 class GraphView(QGraphicsView):
-    addAfter     = Signal(str)                                                   ## node id: add a job that runs after this one
     editRequested = Signal(str)                                                  ## node id: open its input file in the form
     linkRequested = Signal(str, str)                                             ## (A, B): a drag from job A onto job B, "B waits for A"
 
@@ -174,8 +180,10 @@ class GraphView(QGraphicsView):
     def __init__(self):
         self._scene = QGraphicsScene()                    ## kept in an attribute: PySide6 deletes a scene that only the view references
         super().__init__(self._scene); self.jobs, self.boxes, self.drag_from, self.drag_line = set(), {}, None, None
+        self.job_items = {}
         self.setRenderHint(QPainter.Antialiasing)
-        self.setMinimumHeight(220)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff); self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setMinimumHeight(148)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event); self.fit()
@@ -189,8 +197,8 @@ class GraphView(QGraphicsView):
     def contextMenuEvent(self, event) -> None:
         node = self.node_at(event.pos())
         if not node or node not in self.jobs: return
-        menu = QMenu(self); job = node.rsplit("/", 1)[-1]
-        menu.addAction(f"Add a job after '{job}'…", lambda: self.addAfter.emit(node)); menu.addAction("Edit its input file…", lambda: self.editRequested.emit(node))
+        menu = QMenu(self)
+        menu.addAction("Edit its input file…", lambda: self.editRequested.emit(node))
         menu.exec(event.globalPos())
 
     ##### drag from job A onto job B: "B waits for A" (the page shows what changes and asks before writing) #####
@@ -221,22 +229,42 @@ class GraphView(QGraphicsView):
     def fit(self) -> None:
         rect = self._scene.itemsBoundingRect()
         if rect.isEmpty(): return
-        self.fitInView(rect.adjusted(-30, -30, 30, 30), Qt.KeepAspectRatio)
-        if self.transform().m11() > 1.3: self.resetTransform(); self.scale(1.3, 1.3); self.centerOn(rect.center())
+        self.fitInView(self._scene.sceneRect(), Qt.KeepAspectRatio)
+        if self.transform().m11() > 1: self.resetTransform(); self.centerOn(rect.center())
 
-    def draw(self, reports: list, sources: "list | None"=None) -> None:
+    def highlight(self, checked: set) -> None:
+        colors = theme.colors()
+        for node, box in self.job_items.items():
+            box.setPen(QPen(QColor(colors["accent" if node in checked else "edge"]), 2.4 if node in checked else 1.5))
+
+    def draw(self, reports: list, sources: "list | None"=None, focus: "set | None"=None) -> None:
         scene = self._scene; scene.clear()
-        nodes, edges, cycles = backend.state_graph(reports, sources)
-        self.jobs = {r.node for r in reports if r.ok}                             ## the boxes that have a file (right-click, double-click, drag)
-        self.boxes, self.drag_from, self.drag_line = {}, None, None
+        nodes, edges, _ = backend.state_graph(reports, sources)
+        if focus is not None:
+            visible = focus | {b if a in focus else a for a, b, _ in edges if a in focus or b in focus}
+            visible |= {a for a, b, kind in edges if kind == "writes" and b in visible}
+            nodes = {n: value for n, value in nodes.items() if n in visible}
+            edges = [(a, b, kind) for a, b, kind in edges if a in visible and b in visible]
+        by_node = {r.node: r for r in reports if r.ok and r.node in nodes}
+        self.jobs = set(by_node)
+        self.boxes, self.job_items, self.drag_from, self.drag_line = {}, {}, None, None
         place  = backend.layout_graph(nodes, edges)
         c      = theme.colors()
+        self.setBackgroundBrush(QBrush(QColor(c["base"])))
         ink, arrow, red, sub_ink = QColor(c["text"]), QColor(c["edge"]), QColor(c["constrain"]), QColor(c["sub"])
-        W, H, SW, SH, GX, GY = 210, 78, 130, 34, 60, 30
+        state_font = QFont(self.font()); job_font = QFont(state_font); job_font.setBold(True)
+        fonts = {"state": state_font, "given": QFont(state_font), "job": job_font, "missing": job_font}
+        fonts["given"].setItalic(True)
+        widths = {n: max(66, QFontMetrics(fonts[kind]).horizontalAdvance(label) + 22) for n, (kind, label) in nodes.items()}
+        columns = {}
+        for n, (col, _) in place.items(): columns[col] = max(columns.get(col, 0), widths[n])
+        positions, x = {}, 0
+        for col in sorted(columns):
+            positions[col] = x; x += columns[col] + 30
         rect = {}
         for n, (col, row) in place.items():
-            x, y = col * (W + GX), row * (H + GY)
-            rect[n] = (x + (W - SW) / 2, y + (H - SH) / 2, SW, SH) if nodes[n][0] in ("state", "given") else (x, y, W, H)
+            w, h = widths[n], 32 if nodes[n][0] in ("state", "given") else 38
+            rect[n] = (positions[col] + (columns[col] - w) / 2, row * 74 + (38 - h) / 2, w, h)
         def arrowhead(p1, p2, colour):
             d = p2 - p1; n = (d.x() ** 2 + d.y() ** 2) ** 0.5 or 1; ux, uy = d.x() / n, d.y() / n
             l = QPointF(-ux * 12 - uy * 5, -uy * 12 + ux * 5); r = QPointF(-ux * 12 + uy * 5, -uy * 12 - ux * 5)
@@ -252,72 +280,166 @@ class GraphView(QGraphicsView):
             colour = red if kind == "constrain" else (sub_ink if kind == "requisite" else arrow)
             style  = {"constrain": Qt.DashLine, "requisite": Qt.DotLine}.get(kind, Qt.SolidLine)
             pen = QPen(colour, 1.6 if kind == "requisite" else 2.4, style)
-            scene.addLine(p1.x(), p1.y(), p2.x(), p2.y(), pen); arrowhead(p1, p2, colour)
+            if kind == "requisite" and ay == by:
+                start, end = QPointF(ax + aw / 2, ay), QPointF(bx + bw / 2, by)
+                corner = QPointF(end.x(), by - 15)
+                path = QPainterPath(start); path.lineTo(start.x(), ay - 15); path.lineTo(corner); path.lineTo(end)
+                scene.addPath(path, pen); arrowhead(corner, end, colour)
+            else:
+                scene.addLine(p1.x(), p1.y(), p2.x(), p2.y(), pen); arrowhead(p1, p2, colour)
         selfish = {r.node for r in reports if r.ok and r.job in r.requisites}
         for n, (kind, label) in nodes.items():
             x, y, w, h = rect[n]
             if kind in ("state", "given"):
                 pen = QPen(QColor(c["accent"]), 1.8, Qt.DashLine if kind == "given" else Qt.SolidLine)
-                from PySide6.QtGui import QPainterPath
                 pill = QPainterPath(); pill.addRoundedRect(x, y, w, h, h / 2, h / 2); scene.addPath(pill, pen, QBrush(QColor(c["base"])))
-                t = scene.addText(label); f = t.font(); f.setItalic(kind == "given"); t.setFont(f); t.setDefaultTextColor(ink)
+                t = scene.addText(label, fonts[kind]); t.setDefaultTextColor(ink)
                 t.setPos(x + (w - t.boundingRect().width()) / 2, y + (h - t.boundingRect().height()) / 2)
                 t.setToolTip(f"State '{label}'" + (": written by none of the loaded jobs (it must already exist in the system)" if kind == "given" else ""))
                 continue
             fill = QColor(c["node"]) if kind == "job" else QColor(c["node_missing"])
             pen  = QPen(QColor(c["warn"]), 2, Qt.DashLine) if kind == "missing" else QPen(QColor(c["edge"]), 1.5)
             box = scene.addRect(x, y, w, h, pen, QBrush(fill)); box.setData(0, n); self.boxes[n] = box.rect()
-            report = next((r for r in reports if r.ok and r.node == n), None)
-            if report: box.setToolTip("Drag onto another job: that job waits for this one and starts from its result.\nRight-click: add a job after this one, or edit its file. Double-click: edit its file.")
-            branch, workflow = n.split("/")[0], "/".join(n.split("/")[1:-1])
-            title  = scene.addText(label); f = title.font(); f.setBold(True); f.setPointSize(13); title.setFont(f); title.setDefaultTextColor(QColor(c["node_text"])); title.setPos(x + 6, y + 2)
-            where  = scene.addText(f"branch {branch} · sources {workflow}"); where.setDefaultTextColor(QColor(c["node_text"])); where.setPos(x + 6, y + 26)
-            sub    = scene.addText(f"{report.software}  {report.comp_type}  ({report.procs} proc)" if report else "not defined in a loaded file"); sub.setDefaultTextColor(QColor(c["node_text"])); sub.setPos(x + 6, y + 48)
-            for item in (title, where, sub): item.setData(0, n)
-            if report: title.setToolTip(f"{n}\nreads state '{report.istate}', writes state '{report.fstate}'\n{report.path}")
+            report = by_node.get(n)
+            title  = scene.addText(label, job_font); title.setDefaultTextColor(QColor(c["node_text"]))
+            title.setPos(x + (w - title.boundingRect().width()) / 2, y + (h - title.boundingRect().height()) / 2); title.setData(0, n)
+            tip = f"{n}\nReads '{report.istate}' and writes '{report.fstate}'.\nDouble-click to edit. Drag onto another job to preview a link." if report else f"{n}\nNo loaded input defines this job."
+            box.setToolTip(tip); title.setToolTip(tip)
+            if report: self.job_items[n] = box
             if n in selfish:
                 badge = scene.addText("requires itself: never starts"); badge.setDefaultTextColor(red); bf = badge.font(); bf.setBold(True); badge.setFont(bf); badge.setPos(x, y + h + 2)
-        if not nodes: scene.addText("No valid input files yet. Use 'New input…' or 'Add input files…'.").setDefaultTextColor(ink)
-        scene.setSceneRect(scene.itemsBoundingRect().adjusted(-30, -30, 30, 30)); self.fit()
+        if not nodes: scene.addText("No valid inputs yet. Use New input… or Import input….").setDefaultTextColor(ink)
+        scene.setSceneRect(scene.itemsBoundingRect().adjusted(-14, -14, 14, 14)); self.fit()
+
+class PipelineInputTable(QTableWidget):
+    """Uses the input checkboxes for single and range selection."""
+    checksChanged = Signal()
+
+    def __init__(self, columns: list):
+        super().__init__(0, len(columns))
+        self.setHorizontalHeaderLabels(columns)
+        self.setSelectionMode(QAbstractItemView.NoSelection); self.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.setAlternatingRowColors(True); self.verticalHeader().hide()
+        header = self.horizontalHeader(); header.setDefaultAlignment(Qt.AlignCenter); header.setSectionResizeMode(QHeaderView.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.Fixed); header.resizeSection(0, 34)
+        for col in (5, 6, 7, 8): header.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        self.anchor, self.skip_release = "", False
+
+    def checked_paths(self) -> set:
+        return {self.item(i, 0).data(Qt.UserRole) for i in range(self.rowCount()) if self.item(i, 0).checkState() == Qt.Checked}
+
+    def mousePressEvent(self, event) -> None:
+        self.skip_release = False
+        index = self.indexAt(event.position().toPoint())
+        if event.button() != Qt.LeftButton or not index.isValid():
+            super().mousePressEvent(event); return
+        row = index.row(); item = self.item(row, 0)
+        shift = bool(event.modifiers() & Qt.ShiftModifier)
+        toggle = bool(event.modifiers() & (Qt.ControlModifier | Qt.MetaModifier))
+        if not shift:
+            self.anchor = item.data(Qt.UserRole)
+        if not (shift or toggle):
+            super().mousePressEvent(event); return
+        with QSignalBlocker(self):
+            self.setCurrentCell(row, 0)
+            if shift:
+                anchor = next((i for i in range(self.rowCount()) if self.item(i, 0).data(Qt.UserRole) == self.anchor), row)
+                self.anchor = self.item(anchor, 0).data(Qt.UserRole)
+                first, last = sorted((anchor, row))
+                for i in range(self.rowCount()):
+                    if first <= i <= last: self.item(i, 0).setCheckState(Qt.Checked)
+                    elif not toggle: self.item(i, 0).setCheckState(Qt.Unchecked)
+            else:
+                item.setCheckState(Qt.Unchecked if item.checkState() == Qt.Checked else Qt.Checked)
+        self.skip_release = True; event.accept(); self.checksChanged.emit()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self.skip_release:
+            self.skip_release = False; event.accept(); return
+        super().mouseReleaseEvent(event)
 
 class PipelineTab(QWidget):
+    COLUMNS = ["", "File", "Branch", "Sources", "Job", "Software", "Type", "Processors", "Status"]
+
     def __init__(self, session: Session):
         super().__init__()
         self.session = session
-        self.table   = QTableWidget(0, 8); self.table.setHorizontalHeaderLabels(["File", "Branch / sources / job", "Reads state", "Writes state", "Software", "Type", "Submit?", "Status"])
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows); self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table = PipelineInputTable(self.COLUMNS); self.table_reports = []
+        self.table.itemChanged.connect(lambda _: self.update_actions()); self.table.checksChanged.connect(self.update_actions)
+        self.table.cellClicked.connect(self.show_input_scope); self.table.cellDoubleClicked.connect(lambda row, col: self.edit_path(self.table_reports[row].path) if col else None)
         self.graph   = GraphView()
         new    = QPushButton("New input…"); new.setProperty("primary", True); new.clicked.connect(self.new_input)
-        edit   = QPushButton("Edit selected…"); edit.clicked.connect(self.edit_selected)
-        after  = QPushButton("Add job after selected…"); after.clicked.connect(self.add_after_selected)
-        chain  = QPushButton("Chain selected…"); chain.clicked.connect(self.chain_selected)
+        add    = QPushButton("Import input…"); add.clicked.connect(self.add)
+        add.setToolTip("Select one or more SCOPE input files to add to this pipeline.")
+        self.edit_btn = QPushButton("Edit input…"); self.edit_btn.clicked.connect(self.edit_selected)
+        self.chain_btn = QPushButton("Chain selected…"); self.chain_btn.clicked.connect(self.chain_selected)
+        self.up_btn, self.down_btn, self.remove_btn = QPushButton("↑ Move up"), QPushButton("↓ Move down"), QPushButton("Remove")
+        self.up_btn.clicked.connect(lambda: self.move(-1)); self.down_btn.clicked.connect(lambda: self.move(1)); self.remove_btn.clicked.connect(self.remove)
+        self.remove_btn.setToolTip("Remove the checked inputs from this pipeline and keep their files on disk.")
         review = QPushButton("Review…"); review.clicked.connect(self.review)
         review.setToolTip("Every input file as it will run with this workspace's environment: job, type, states, what it waits for, processors, queue, whether it submits, and what needs a look.")
-        chain.setToolTip("Select two or more jobs (Cmd/Ctrl- or Shift-click in the table): each will wait for the previous one and start from its result. You choose the order and see every change before saving.")
-        after.setToolTip("A new input file for a job that runs after the selected one and starts from its result: same branch, sources, method and resources, filled in for you. You choose the job type and check it before saving.")
+        self.chain_btn.setToolTip("Check two or more jobs to link them in order. Preview the changes before saving.")
         self.graph.linkRequested.connect(lambda a, b: self.link(self.report_of(a), self.report_of(b)))
-        self.graph.addAfter.connect(lambda node: self.add_after(self.report_of(node))); self.graph.editRequested.connect(lambda node: self.edit_path(self.report_of(node).path))
-        add    = QPushButton("Add input files…"); add.clicked.connect(self.add)
-        remove = QPushButton("Remove selected"); remove.clicked.connect(self.remove)
+        self.graph.editRequested.connect(lambda node: self.edit_path(self.report_of(node).path))
+
+        self.create_group, self.move_group = QWidget(), QWidget()
+        create = QHBoxLayout(self.create_group); create.setContentsMargins(0, 0, 0, 0); create.addWidget(new); create.addWidget(add)
+        actions = QHBoxLayout(self.move_group); actions.setContentsMargins(0, 0, 0, 0)
+        for button in (self.up_btn, self.down_btn, self.remove_btn): actions.addWidget(button)
+        toolbar = QWidget(); toolbar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.toolbar_layout = QBoxLayout(QBoxLayout.LeftToRight, toolbar); self.toolbar_layout.setContentsMargins(0, 0, 0, 0); self.toolbar_layout.setSpacing(8)
+        self.toolbar_layout.addWidget(self.create_group, 1, Qt.AlignLeft); self.toolbar_layout.addWidget(self.move_group, 0, Qt.AlignRight)
+        self.selection = QLabel()
+        hint = QLabel("Shift-click to select a range"); hint.setObjectName("pagesub")
+        self.selection_group, self.review_group = QWidget(), QWidget()
+        selection = QHBoxLayout(self.selection_group); selection.setContentsMargins(0, 0, 0, 0); selection.addWidget(self.selection); selection.addWidget(hint)
+        review_actions = QHBoxLayout(self.review_group); review_actions.setContentsMargins(0, 0, 0, 0)
+        for button in (self.edit_btn, self.chain_btn, review): review_actions.addWidget(button)
+        footer = QWidget(); footer.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.footer_layout = QBoxLayout(QBoxLayout.LeftToRight, footer); self.footer_layout.setContentsMargins(0, 0, 0, 0)
+        self.footer_layout.addWidget(self.selection_group, 1, Qt.AlignLeft); self.footer_layout.addWidget(self.review_group, 0, Qt.AlignRight)
+        input_box = QWidget(); inputs = QVBoxLayout(input_box); inputs.setContentsMargins(0, 0, 0, 0)
+        title = QLabel("Inputs"); title.setObjectName("detailtitle")
+        inputs.addWidget(title); inputs.addWidget(toolbar); inputs.addWidget(self.table, 1); inputs.addWidget(footer)
+
         self.against = QComboBox(); self.against.setToolTip("The sources of this system decide exactly which jobs share a source (workflow selectors such as 'hs*' are matched against them). Without a system, selectors are compared by name only.")
         self.against.currentIndexChanged.connect(self.refresh)
         self.against.setMinimumContentsLength(12); self.against.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        row = QHBoxLayout(); [row.addWidget(w) for w in (new, edit, add, remove)]; row.addStretch(1)
-        row2 = QHBoxLayout(); [row2.addWidget(w) for w in (after, chain, review)]; row2.addStretch(1)
-        row3 = QHBoxLayout(); row3.addWidget(QLabel("Check against system")); row3.addWidget(self.against); row3.addStretch(1)
-        legend = QLabel("Drag from one job onto another to make the second wait for the first and start from its result (you see the change before it is saved). Read left to right. Pills are States of the sources: a job reads one (istate) and writes one (fstate); a dashed pill is a state no loaded job writes. "
-                        "Dotted grey arrow A → B: B starts only after A has finished (requisite: timing only, it does not choose B's geometry). Dashed red = A blocks B (constrains). "
-                        "Dashed arrow back to a state: the job adds its results to the state it read. Orange dashed box = job not defined in a loaded file."); legend.setWordWrap(True)
+        self.against.setAccessibleName("Check against system")
+        self.branch, self.workflow = QComboBox(), QComboBox()
+        self.branch.setAccessibleName("Branch"); self.workflow.setAccessibleName("Workflow / Sources")
+        for combo in (self.branch, self.workflow): combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); combo.setMinimumContentsLength(10)
+        self.branch.currentIndexChanged.connect(self.fill_workflows); self.workflow.currentIndexChanged.connect(self.draw_scheme)
+        title = QLabel("Pipeline scheme"); title.setObjectName("detailtitle")
+        self.scheme_info = theme.info_button(self, "How to read the pipeline scheme",
+            "Read left to right. Boxes are jobs. Pills are states. A dashed pill is a state no loaded input writes.\n"
+            "A dotted grey arrow points to a job that waits for the previous job. A dashed red arrow points to a job it blocks.\n"
+            "A dashed return arrow points to the same state when a job writes back to the state it read. A dashed orange box marks a referenced job whose input is missing.\n"
+            "Drag from one job onto another to preview a link between them.")
+        heading = QHBoxLayout(); heading.setSpacing(3); heading.addWidget(title); heading.addWidget(self.scheme_info); heading.addStretch(1)
+        heading.addWidget(QLabel("Check against system")); heading.addWidget(self.against)
+        context = QHBoxLayout(); context.addWidget(QLabel("Branch")); context.addWidget(self.branch); context.addSpacing(10)
+        context.addWidget(QLabel("Workflow / Sources")); context.addWidget(self.workflow); context.addStretch(1)
         self.issues = QLabel(); self.issues.setWordWrap(True); set_kind(self.issues, "warn")
-        graph_box = QWidget(); gl = QVBoxLayout(graph_box); gl.setContentsMargins(0, 0, 0, 0); gl.addWidget(legend); gl.addWidget(self.graph, 1); gl.addWidget(self.issues)
-        split = QSplitter(Qt.Vertical); split.addWidget(self.table); split.addWidget(graph_box); split.setStretchFactor(0, 1); split.setStretchFactor(1, 2)
-        lay = QVBoxLayout(self); lay.addLayout(row); lay.addLayout(row2); lay.addLayout(row3); lay.addWidget(split, 1)
+        graph_box = QWidget(); gl = QVBoxLayout(graph_box); gl.setContentsMargins(0, 0, 0, 0)
+        gl.addLayout(heading); gl.addLayout(context); gl.addWidget(self.graph, 1); gl.addWidget(self.issues)
+        self.split = QSplitter(Qt.Vertical); self.split.setChildrenCollapsible(False); self.split.addWidget(input_box); self.split.addWidget(graph_box)
+        self.split.setStretchFactor(0, 2); self.split.setStretchFactor(1, 1); self.split.setSizes([420, 230])
+        lay = QVBoxLayout(self); lay.addWidget(self.split, 1)
         session.inputsChanged.connect(self.refresh); session.systemsChanged.connect(self.fill_systems)
+        self.fill_systems()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        width = self.layout().contentsRect().width()
+        for layout, left, right in ((self.toolbar_layout, self.create_group, self.move_group), (self.footer_layout, self.selection_group, self.review_group)):
+            wide = width >= left.sizeHint().width() + right.sizeHint().width() + layout.spacing()
+            layout.setDirection(QBoxLayout.LeftToRight if wide else QBoxLayout.TopToBottom)
+            layout.setAlignment(right, Qt.AlignRight if wide else Qt.AlignLeft)
 
     def fill_systems(self) -> None:
         current = self.against.currentText()
-        self.against.blockSignals(True); self.against.clear(); self.against.addItem("(none: compare names only)", "")
+        self.against.blockSignals(True); self.against.clear(); self.against.addItem("Source names only", "")
         for r in self.session.systems():
             if r.file: self.against.addItem(r.name, r.file)
         i = self.against.findText(current); self.against.setCurrentIndex(max(i, 0)); self.against.blockSignals(False)
@@ -327,6 +449,38 @@ class PipelineTab(QWidget):
         from scope.gui import systems
         file = self.against.currentData()
         return systems.source_names(file) if file else None
+
+    def display_sources(self, workflow: str, sources: "list | None") -> str:
+        selectors = workflow.split(",")
+        if "*" in selectors or (sources and all(any(fnmatchcase(name.lower(), selector) for selector in selectors) for name in sources)):
+            return "*"
+        return workflow
+
+    def fill_workflows(self) -> None:
+        current = self.workflow.currentData()
+        workflows = list(dict.fromkeys(r.workflow_label for r in self.session.reports if r.ok and r.branch == self.branch.currentData()))
+        sources = self.sources()
+        with QSignalBlocker(self.workflow):
+            self.workflow.clear()
+            for workflow in workflows:
+                self.workflow.addItem(self.display_sources(workflow, sources), workflow)
+                self.workflow.setItemData(self.workflow.count() - 1, workflow, Qt.ToolTipRole)
+            if not workflows: self.workflow.addItem("—")
+            self.workflow.setCurrentIndex(max(0, self.workflow.findData(current)))
+            self.workflow.setEnabled(len(workflows) > 1)
+        self.draw_scheme()
+
+    def draw_scheme(self) -> None:
+        branch, workflow = self.branch.currentData(), self.workflow.currentData()
+        focus = {r.node for r in self.session.reports if r.ok and (r.branch, r.workflow_label) == (branch, workflow)}
+        self.graph.draw(self.session.reports, self.sources(), focus)
+        self.graph.highlight({r.node for r in self.checked_reports() if r.ok})
+
+    def show_input_scope(self, row: int, _col: int) -> None:
+        report = self.table_reports[row]
+        if report.ok:
+            self.branch.setCurrentIndex(self.branch.findData(report.branch))
+            self.workflow.setCurrentIndex(self.workflow.findData(report.workflow_label))
 
     def start_dir(self) -> str:
         return os.path.dirname(self.session.info.filepath) if self.session.info else os.path.expanduser("~")
@@ -344,13 +498,6 @@ class PipelineTab(QWidget):
 
     def report_of(self, node: str) -> "backend.InputReport":
         return next(r for r in self.session.reports if r.ok and r.node == node)
-
-    def add_after_selected(self) -> None:
-        rows = self.table.selectionModel().selectedRows()
-        if not rows: QMessageBox.information(self, "Nothing selected", "Select, in the table, the job the new one should follow (or right-click its box in the graph)."); return
-        report = self.session.reports[rows[0].row()]
-        if not report.ok: QMessageBox.information(self, "Not a valid input", "Fix this file first: SCOPE does not accept it, so nothing can follow it."); return
-        self.add_after(report)
 
     def link(self, a: "backend.InputReport", b: "backend.InputReport") -> None:
         """B waits for A and starts from A's result: shows exactly what changes in B's file and writes it only if the user agrees."""
@@ -371,9 +518,8 @@ class PipelineTab(QWidget):
         ReviewDialog(self, backend.review_rows(self.session.reports, i.scheduler if i else "", i.queues if i else None, self.sources()), where).exec()
 
     def chain_selected(self) -> None:
-        rows = sorted(i.row() for i in self.table.selectionModel().selectedRows())
-        chosen = [self.session.reports[i] for i in rows]
-        if len(chosen) < 2: QMessageBox.information(self, "Select several jobs", "Select two or more jobs in the table (Cmd/Ctrl- or Shift-click). They will run one after the other, each from the previous one's result."); return
+        chosen = self.checked_reports()
+        if len(chosen) < 2: QMessageBox.information(self, "Check several jobs", "Check two or more inputs in the table."); return
         if any(not r.ok for r in chosen): QMessageBox.information(self, "Not valid inputs", "Fix the files SCOPE does not accept first."); return
         self.chain(backend.chain_order(chosen, self.sources()))
 
@@ -390,19 +536,52 @@ class PipelineTab(QWidget):
             except OSError as exc: QMessageBox.warning(self, "Not saved", f"{change.path}: {exc}"); break
         if written: self.session.add_inputs(written)
 
-    def add_after(self, report: "backend.InputReport") -> None:
-        """A new input file for a job that waits for `report`'s job and starts from its result, with everything else copied (see
-        backend.followup_form). Nothing is saved until the user checks the form and presses Save; nothing is run."""
-        from scope.gui.editor import InputEditor
-        try: form, extras = backend.followup_form(report, self.session.reports)
-        except OSError as exc: QMessageBox.warning(self, "Cannot read file", str(exc)); return
-        dialog = InputEditor(self, os.path.dirname(report.path), form, extras, reports=self.session.reports, after=report.job, queues=self.known_queues())
-        if dialog.exec() and dialog.saved_path: self.session.add_inputs([dialog.saved_path])
+    def checked_reports(self) -> list:
+        paths = self.table.checked_paths()
+        return [r for r in self.table_reports if r.path in paths]
+
+    def update_actions(self) -> None:
+        chosen = self.checked_reports()
+        paths = {r.path for r in chosen}; count = len(paths)
+        self.selection.setText(f"{count} selected" if count else "No inputs selected")
+        self.edit_btn.setEnabled(count == 1); self.chain_btn.setEnabled(count >= 2); self.remove_btn.setEnabled(bool(count))
+        color = QBrush(QColor(theme.colors()["highlight"]))
+        with QSignalBlocker(self.table):
+            for i, report in enumerate(self.table_reports):
+                highlight = color if report.path in paths else QBrush()
+                for j in range(len(self.COLUMNS)): self.table.item(i, j).setBackground(highlight)
+        self.graph.highlight({r.node for r in chosen if r.ok})
+        try:
+            order = backend.chain_for_move(self.session.reports, chosen, self.sources()) if chosen else []
+            tip = "Move the checked jobs one step within their chain. Review the changes before saving." if order else "Check an input to move it."
+        except ValueError as exc:
+            order, tip = [], str(exc)
+        for direction, button in ((-1, self.up_btn), (1, self.down_btn)):
+            button.setEnabled(backend.moved_chain(order, paths, direction) != order); button.setToolTip(tip)
+
+    def move(self, direction: int) -> None:
+        from scope.gui.editor import ChainDialog
+        paths = self.table.checked_paths()
+        snapshot = tuple(self.session.reports)
+        reports = [backend.read_input(r.path) for r in snapshot]
+        sources = self.sources()
+        try:
+            chain = backend.chain_for_move(reports, [r for r in reports if r.path in paths], sources)
+            order = backend.moved_chain(chain, paths, direction)
+            if order == chain: return
+            changes = backend.plan_chain_move(chain, order)
+        except (OSError, ValueError) as exc: QMessageBox.warning(self, "Cannot move inputs", str(exc)); return
+        dialog = ChainDialog(self, order, reports, sources, reorder_changes=changes)
+        if dialog.exec() != QDialog.Accepted: return
+        if snapshot != tuple(self.session.reports):
+            QMessageBox.warning(self, "Inputs changed", "Open the move preview again to use the current inputs."); return
+        try: backend.save_chain_move(changes)
+        except OSError as exc: QMessageBox.warning(self, "Move could not be saved", str(exc)); return
+        self.session.reorder_inputs([r.path for r in order])
 
     def edit_selected(self) -> None:
-        rows = self.table.selectionModel().selectedRows()
-        if not rows: QMessageBox.information(self, "Nothing selected", "Select an input file in the table first."); return
-        self.edit_path(self.session.reports[rows[0].row()].path)
+        chosen = self.checked_reports()
+        if len(chosen) == 1: self.edit_path(chosen[0].path)
 
     def edit_path(self, path: str) -> None:
         from scope.gui.editor import InputEditor
@@ -413,28 +592,53 @@ class PipelineTab(QWidget):
         if dialog.exec() and dialog.saved_path: self.session.add_inputs([dialog.saved_path])
 
     def add(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(self, "Scope input files", os.path.expanduser("~"), "Scope input (*.scope *.inp *.txt);;All files (*)")
+        paths, _ = QFileDialog.getOpenFileNames(self, "Import SCOPE inputs", self.start_dir(), "Scope input (*.scope *.inp *.txt);;All files (*)")
         if paths: self.session.add_inputs(paths)
 
     def remove(self) -> None:
-        paths = [self.session.reports[idx.row()].path for idx in self.table.selectionModel().selectedRows()]       ## read all rows first: each removal rebuilds the table
-        if paths: self.session.remove_inputs(paths)
+        paths = [r.path for r in self.checked_reports()]
+        if not paths: return
+        text = f"Remove {len(paths)} checked input(s) from this pipeline? Their files stay on disk."
+        if QMessageBox.question(self, "Remove checked inputs", text) == QMessageBox.Yes: self.session.remove_inputs(paths)
 
     def refresh(self) -> None:
         reports, sources = self.session.reports, self.sources()
+        checked = self.table.checked_paths()
         issues  = backend.pipeline_issues(reports, sources)
         by_file = {}
         for path, message in issues: by_file.setdefault(path, []).append(message)
-        self.table.setRowCount(len(reports)); last = 7
-        for i, r in enumerate(reports):
-            status = "ok" if r.ok and r.path not in by_file else ("warning: " + by_file[r.path][0] if r.ok else r.error)
-            cells = [os.path.basename(r.path), r.node if r.ok else "", r.istate if r.ok else "", r.fstate if r.ok else "", r.software, r.comp_type, ("YES" if r.want_submit else "no") if r.ok else "", status]
-            for j, text in enumerate(cells): self.table.setItem(i, j, QTableWidgetItem(text))
-            c = theme.colors()
-            if not r.ok: self.table.item(i, last).setForeground(QBrush(QColor(c["err"]))); self.table.item(i, last).setToolTip(r.error)
-            elif r.path in by_file: self.table.item(i, last).setForeground(QBrush(QColor(c["warn"]))); self.table.item(i, last).setToolTip("\n".join(by_file[r.path]))
-        self.issues.setText("\n".join(m for _, m in issues))
-        self.graph.draw(reports, sources)
+        cycles = {n for cycle in backend.build_graph(reports, sources)[2] for n in cycle} if "" in by_file else set()
+        self.table_reports = backend.chain_order(reports, sources)
+        colors = theme.colors()
+        with QSignalBlocker(self.table):
+            self.table.setRowCount(len(self.table_reports))
+            for i, r in enumerate(self.table_reports):
+                problems = by_file.get(r.path, []) + (["This job is in a cycle of requisites."] if r.node in cycles else [])
+                status = (r.error or "Invalid input") if not r.ok else ("\n".join(problems) or "OK")
+                fields = [r.branch, self.display_sources(r.workflow_label, sources), r.job, r.software, r.comp_type, str(r.procs)] if r.ok else [""] * 6
+                cells = ["", os.path.basename(r.path), *fields, "●"]
+                for j, text in enumerate(cells):
+                    item = QTableWidgetItem(text); item.setTextAlignment(Qt.AlignCenter); self.table.setItem(i, j, item)
+                check = self.table.item(i, 0); check.setData(Qt.UserRole, r.path)
+                check.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable); check.setCheckState(Qt.Checked if r.path in checked else Qt.Unchecked)
+                check.setData(Qt.AccessibleTextRole, f"Select {os.path.basename(r.path)}")
+                self.table.item(i, 1).setToolTip(r.path)
+                status_item = self.table.item(i, len(self.COLUMNS) - 1)
+                status_item.setForeground(QBrush(QColor(colors["ok" if r.ok and not problems else "err"])))
+                status_item.setToolTip(status); status_item.setData(Qt.AccessibleTextRole, status)
+        messages = list(dict.fromkeys(message for _, message in issues))
+        self.issues.setText(f"{len(messages)} pipeline issue{'s' if len(messages) != 1 else ''}. Hover here or over a red status for details." if messages else "")
+        self.issues.setToolTip("\n".join(messages)); self.issues.setVisible(bool(messages))
+        current = self.branch.currentData()
+        branches = list(dict.fromkeys(r.branch for r in reports if r.ok))
+        with QSignalBlocker(self.branch):
+            self.branch.clear()
+            for branch in branches: self.branch.addItem(branch, branch)
+            if not branches: self.branch.addItem("—")
+            self.branch.setCurrentIndex(max(0, self.branch.findData(current)))
+            self.branch.setEnabled(len(branches) > 1)
+        self.fill_workflows()
+        self.update_actions()
 
 ###############
 ### Run tab ###
@@ -936,10 +1140,15 @@ def main(env_path: str=None, check: bool=False) -> int:
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("SCOPE")
     win = MainWindow(env_path)
-    if check:
-        import PySide6
-        print(f"SCOPE GUI OK  python={sys.executable}  PySide6={PySide6.__version__}", flush=True); return 0
-    win.show()
-    win.raise_(); win.activateWindow()                                ## a GUI started from a terminal on macOS otherwise opens behind the other applications
-    print("SCOPE GUI started. If you do not see the window, look for 'Python' in the Dock or press Cmd+Tab.", flush=True)
-    return app.exec()
+    try:
+        if check:
+            import PySide6
+            print(f"SCOPE GUI OK  python={sys.executable}  PySide6={PySide6.__version__}", flush=True); return 0
+        win.show()
+        win.raise_(); win.activateWindow()                            ## a GUI started from a terminal on macOS otherwise opens behind the other applications
+        print("SCOPE GUI started. If you do not see the window, look for 'Python' in the Dock or press Cmd+Tab.", flush=True)
+        return app.exec()
+    finally:
+        # Destroy the window and its child widgets together while QApplication is still alive.
+        win.deleteLater()
+        QCoreApplication.sendPostedEvents(win, QEvent.DeferredDelete)

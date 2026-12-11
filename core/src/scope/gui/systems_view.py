@@ -7,7 +7,7 @@ from PySide6.QtCore    import QModelIndex, QPersistentModelIndex, Qt, QSignalBlo
 from PySide6.QtGui     import QBrush, QColor, QFont, QIntValidator
 from PySide6.QtWidgets import (QAbstractItemView, QBoxLayout, QButtonGroup, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
                                QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QRadioButton, QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem,
-                               QSizePolicy, QStyle, QStyleOptionViewItem, QToolButton, QToolTip, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QSizePolicy, QStyle, QStyleOptionViewItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from scope.gui import backend, systems, theme
 from scope.gui.tasks import Task
 from scope.gui.theme import set_kind
@@ -456,8 +456,8 @@ class SystemsTab(QWidget):
         for fmt, (label, _) in self.IMPORT_LABELS.items(): fmenu.addAction(f"Import {label}…", lambda checked=False, key=fmt: self.import_sources(key))
         fmenu.addSeparator(); self.add_action = fmenu.addAction("Add to checked system…", self.add_source)
         self.systems_btn.setMenu(smenu); self.sources_btn.setMenu(fmenu)
-        self.system_info_btn = self.info_button("What is a system?", "A SCOPE record that holds related sources, calculations and results.")
-        self.source_info_btn = self.info_button("What is a source?", "A molecule or crystal structure within a system, such as a low-spin geometry.")
+        self.system_info_btn = theme.info_button(self, "What is a system?", "A SCOPE record that holds related sources, calculations and results.")
+        self.source_info_btn = theme.info_button(self, "What is a source?", "A molecule or crystal structure within a system, such as a low-spin geometry.")
         self.menu_group, self.operations = QWidget(), QWidget()
         menus = QHBoxLayout(self.menu_group); menus.setContentsMargins(0, 0, 0, 0); menus.setSpacing(2)
         menus.addWidget(self.systems_btn); menus.addWidget(self.system_info_btn); menus.addSpacing(10); menus.addWidget(self.sources_btn); menus.addWidget(self.source_info_btn)
@@ -474,13 +474,6 @@ class SystemsTab(QWidget):
         lay = QVBoxLayout(self); lay.addWidget(toolbar); lay.addWidget(line); lay.addLayout(view); lay.addWidget(self.tree, 1)
         session.systemsChanged.connect(self.refresh)
         self.update_actions()
-
-    def info_button(self, label: str, message: str) -> QToolButton:
-        button = QToolButton(self); button.setText("ⓘ"); button.setToolTip(message); button.setAccessibleName(label)
-        button.setAutoRaise(True); button.setFixedWidth(20)
-        button.setStyleSheet("QToolButton { background: transparent; border: 0; padding: 1px; }")
-        button.clicked.connect(lambda: QToolTip.showText(button.mapToGlobal(button.rect().bottomLeft()), message, button))
-        return button
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

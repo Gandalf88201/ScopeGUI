@@ -144,25 +144,64 @@ def test_followup_form_copies_the_method_and_waits_for_the_job(tmp_path):
     freq = read(tmp_path, "freq.scope", job(branch="sco", name="freq", comp_type="freq"))
     assert backend.followup_form(opt, [opt, freq])[0]["job"] == "freq2"                           # never a name the branch already has
 
-def test_add_after_from_the_pipeline_page(tmp_path, monkeypatch):
+def test_pipeline_moves_a_checked_range_after_preview(tmp_path, monkeypatch):
     pytest.importorskip("PySide6"); os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication, QFileDialog
-    from scope.gui.window import MainWindow
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QDialog
+    from scope.gui.window import PipelineTab, Session
+    from scope.gui import editor, theme
     app = QApplication.instance() or QApplication([])
-    path = tmp_path / "opt.scope"; path.write_text(job())
-    win = MainWindow(); win.session.add_inputs([str(path)]); pt = win.pipe_tab
-    out = str(tmp_path / "freq.scope"); seen = {}
-    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (out, "")))
-    from scope.gui import editor
-    def run(dialog):
-        seen.update(title=dialog.windowTitle(), istate=dialog.istate.text(), fstate=dialog.fstate.text(), req=dialog.requisites.text()); dialog.save(); return True
-    monkeypatch.setattr(editor.InputEditor, "exec", run)
-    pt.table.selectRow(0); pt.add_after_selected()
-    assert seen == {"title": "New job after 'opt'", "istate": "opt", "fstate": "opt", "req": "opt"}
-    r = backend.read_input(out)
-    assert r.ok and r.job == "freq" and r.requisites == ["opt"] and r.istate == "opt" and [x.path for x in win.session.reports][-1] == out
-    assert backend.pipeline_issues(win.session.reports) == []                                     # the new pair is consistent: no warning
-    assert pt.graph.jobs == {"demo/*/opt", "demo/*/freq"}
+    texts = {
+        "pre": job(name="pre"),
+        "opt": job(name="opt", requisites="['pre']", states="   istate = 'pre'\n"),
+        "freq": job(name="freq", comp_type="freq", requisites="['opt']", states="   istate = 'opt'\n   fstate = 'opt'\n"),
+        "last": job(name="last", requisites="['freq']", states="   istate = 'opt'\n"),
+        "other": job(name="other", branch="other", workflow="'hs*'"),
+    }
+    files = {name: tmp_path / f"{name}.scope" for name in texts}
+    for name, path in files.items(): path.write_text(texts[name])
+    session = Session(); tab = PipelineTab(session); tab.resize(800, 620); tab.show()
+    session.add_inputs([str(files[name]) for name in ("pre", "opt", "freq", "last", "other")]); app.processEvents()
+    assert tab.COLUMNS == ["", "File", "Branch", "Sources", "Job", "Software", "Type", "Processors", "Status"]
+    assert tab.table.item(0, 7).text() == "4" and tab.table.item(0, 7).textAlignment() == Qt.AlignCenter
+    assert tab.table.item(0, 8).foreground().color().name() == theme.colors()["ok"]
+    assert tab.branch.currentText() == "demo" and tab.workflow.currentText() == "*"
+    assert "other/hs*/other" not in tab.graph.jobs and "dashed return arrow" in tab.scheme_info.toolTip()
+    row = lambda name: next(i for i, report in enumerate(tab.table_reports) if report.job == name)
+    cell = tab.table.visualItemRect(tab.table.item(row("opt"), 0))
+    QTest.mouseClick(tab.table.viewport(), Qt.LeftButton, Qt.NoModifier, QPoint(cell.left() + 10, cell.center().y()))
+    assert {r.job for r in tab.checked_reports()} == {"opt"}
+    pos = tab.table.visualItemRect(tab.table.item(row("freq"), 1)).center()
+    QTest.mouseClick(tab.table.viewport(), Qt.LeftButton, Qt.ShiftModifier, pos)
+    assert {r.job for r in tab.checked_reports()} == {"opt", "freq"} and tab.down_btn.isEnabled()
+
+    previews = []
+    def preview(dialog):
+        previews.append((dialog.windowTitle(), [r.job for r in dialog.chain()], dialog.preview.toPlainText()))
+        assert all(path.read_text() == texts[name] for name, path in files.items())
+        return QDialog.Accepted if len(previews) == 2 else QDialog.Rejected
+    monkeypatch.setattr(editor.ChainDialog, "exec", preview)
+    tab.down_btn.click(); tab.down_btn.click()
+    assert previews[0] == previews[1] and previews[0][:2] == ("Move checked inputs", ["pre", "last", "opt", "freq"])
+    assert "~ requisites" in previews[0][2] and "~ istate" in previews[0][2]
+    assert [r.job for r in session.reports] == ["pre", "last", "opt", "freq", "other"]
+    assert {r.job for r in tab.checked_reports()} == {"opt", "freq"} and not tab.down_btn.isEnabled()
+    by_job = {r.job: r for r in session.reports}
+    assert (by_job["last"].requisites, by_job["last"].istate, by_job["opt"].requisites, by_job["opt"].istate) == (["pre"], "pre", ["last"], "last")
+    assert by_job["freq"].istate == by_job["freq"].fstate == "opt" and files["other"].read_text() == texts["other"]
+    assert not backend.pipeline_issues(session.reports)
+    tab.branch.setCurrentIndex(tab.branch.findData("other"))
+    assert tab.workflow.currentText() == "hs*" and tab.graph.jobs == {"other/hs*/other"}
+    tab.branch.setCurrentIndex(tab.branch.findData("demo"))
+    tab.resize(590, 620); app.processEvents()
+    assert tab.graph.transform().m11() <= 1
+    assert tab.graph.viewport().rect().contains(tab.graph.mapFromScene(tab.graph.scene().itemsBoundingRect()).boundingRect())
+    invalid = tmp_path / "invalid.scope"; invalid.write_text("invalid input")
+    session.add_inputs([str(invalid)])
+    status = tab.table.item(next(i for i, r in enumerate(tab.table_reports) if r.path == str(invalid)), 8)
+    assert status.foreground().color().name() == theme.colors()["err"] and status.toolTip() != "OK"
+    tab.close()
 
 # ---- drag job A onto job B: B waits for A and starts from its result
 def test_link_jobs_changes_requisites_and_states_only_in_the_preview(tmp_path):
@@ -241,6 +280,7 @@ def test_a_job_can_wait_for_several_and_keeps_one_initial_state(tmp_path):
 
 def test_chain_dialog_reorders_and_saves(tmp_path, monkeypatch):
     pytest.importorskip("PySide6"); os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication, QDialog
     from scope.gui.window import MainWindow
     from scope.gui import editor
@@ -253,7 +293,8 @@ def test_chain_dialog_reorders_and_saves(tmp_path, monkeypatch):
         item = dialog.order.takeItem(2); dialog.order.insertItem(1, item); dialog.refresh()        # the user drags 'sp' before 'freq'
         seen.append([r.job for r in dialog.chain()]); return QDialog.Accepted
     monkeypatch.setattr(editor.ChainDialog, "exec", run)
-    pt.table.selectAll(); pt.chain_selected()
+    for i in range(pt.table.rowCount()): pt.table.item(i, 0).setCheckState(Qt.Checked)
+    pt.chain_selected()
     assert seen[0] == ["opt", "freq", "sp"] and seen[1] == ["opt", "sp", "freq"]
     r = {x.job: x for x in win.session.reports}
     assert r["sp"].requisites == ["opt"] and r["freq"].requisites == ["sp"] and r["freq"].istate == "opt"
@@ -264,3 +305,30 @@ def test_a_freq_with_the_default_state_writes_onto_the_geometry_it_starts_from(t
     freq = read(tmp_path, "3.scope", job(name="freq", comp_type="freq"))                              # SCOPE defaults: fstate 'freq'
     new = {os.path.basename(l.path): backend.read_input_text(l.new_text) for l in backend.link_chain([opt, sp, freq], [opt, sp, freq])}
     assert new["2.scope"].fstate == "sp" and new["3.scope"].istate == new["3.scope"].fstate == "opt"   # sp keeps its own state; freq lands on 'opt'
+
+def test_move_preserves_comments_and_restores_files_after_a_failed_write(tmp_path, monkeypatch):
+    a = read(tmp_path, "a.scope", job(name="a"))
+    b_path = tmp_path / "b.scope"
+    original_b = job(name="b", comp_type="scf", requisites="['a']", states="   istate = 'a'  # starting geometry\n   fstate = 'a'\n").replace("\n", "\r\n").encode()
+    b_path.write_bytes(original_b); b = backend.read_input(str(b_path))
+    original_a = pathlib.Path(a.path).read_bytes()
+    chain = backend.chain_for_move([b, a], [b])
+    changes = backend.plan_chain_move(chain, backend.moved_chain(chain, {b.path}, -1))
+    parsed = backend.read_input_text(changes[0].new_text)
+    assert (parsed.requisites, parsed.istate, parsed.fstate) == ([], "initial", "initial")
+    assert "   istate = 'initial'  # starting geometry\r\n" in changes[0].new_text
+    with monkeypatch.context() as patch:
+        patch.setattr(backend, "load_runs", lambda: [{"kind": "local", "system": "water", "command": f"scope run -i {a.path} {b.path}"}])
+        patch.setattr(backend, "run_state", lambda _: ("running", None))
+        with pytest.raises(OSError, match="local run of 'water'"): backend.save_chain_move(changes)
+    replace_file = os.replace
+    def fail_second(src, dest):
+        if str(dest) == str(pathlib.Path(a.path).resolve()): raise PermissionError("test write failure")
+        return replace_file(src, dest)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", fail_second)
+        with pytest.raises(PermissionError, match="test write failure"): backend.save_chain_move(changes)
+    assert pathlib.Path(a.path).read_bytes() == original_a and b_path.read_bytes() == original_b
+    b_path.write_bytes(original_b + b"# externally edited")
+    with pytest.raises(OSError, match="changed since the preview"): backend.save_chain_move(changes)
+    assert pathlib.Path(a.path).read_bytes() == original_a

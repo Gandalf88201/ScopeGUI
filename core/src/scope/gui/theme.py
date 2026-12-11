@@ -9,7 +9,7 @@ import os
 import tempfile
 from PySide6.QtCore    import Qt
 from PySide6.QtGui     import QColor, QGuiApplication, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QToolButton, QToolTip
 
 LIGHT = {"window": "#f4f6f8", "base": "#ffffff", "alt": "#edf0f4", "text": "#1f2933", "sub": "#5c6773", "accent": "#2f6fed", "accent_text": "#ffffff", "border": "#d3d9e0", "control": "#8d98a5", "sidebar": "#1f2a37", "sidebar_text": "#e6ebf1", "sidebar_sub": "#93a1b1",
          "ok": "#1e8449", "warn": "#b9650e", "err": "#c0392b", "node": "#d6eaf8", "node_text": "#1b2631", "node_missing": "#fdebd0", "edge": "#34495e", "constrain": "#c0392b", "highlight": "#cfe0ff"}
@@ -162,6 +162,14 @@ def fit(widget, width: int, height: int) -> None:
 def set_kind(widget, kind: str) -> None:
     """Marks a label as 'ok', 'warn' or 'err' so the stylesheet colours it, and recolours it when the theme changes."""
     widget.setProperty("kind", kind); widget.style().unpolish(widget); widget.style().polish(widget)
+
+def info_button(parent, label: str, message: str) -> QToolButton:
+    """A circled information button that shows the same help on hover or click."""
+    button = QToolButton(parent); button.setText("ⓘ"); button.setToolTip(message); button.setAccessibleName(label)
+    button.setAutoRaise(True); button.setFixedWidth(20)
+    button.setStyleSheet("QToolButton { background: transparent; border: 0; padding: 1px; }")
+    button.clicked.connect(lambda: QToolTip.showText(button.mapToGlobal(button.rect().bottomLeft()), message, button))
+    return button
 
 def apply(app: QApplication, preference: str="auto") -> str:
     """Applies a theme to the whole application and redraws the widgets that paint themselves.

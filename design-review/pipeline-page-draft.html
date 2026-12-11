@@ -1,0 +1,477 @@
+<section id="scope-pipeline-draft" class="scope-pipeline" aria-label="SCOPE Pipeline page draft">
+  <header class="pipeline-page-title">
+    <h2>Pipeline</h2>
+    <p>Describe what to compute, and in what order</p>
+  </header>
+
+  <section class="pipeline-inputs" aria-labelledby="pipeline-inputs-title">
+    <h3 id="pipeline-inputs-title">Inputs</h3>
+    <div class="pipeline-toolbar">
+      <div class="pipeline-actions" role="group" aria-label="Create or import inputs">
+        <button type="button" class="pipeline-primary" aria-disabled="true">New input…</button>
+        <button type="button" aria-disabled="true">Import input…</button>
+      </div>
+      <div class="pipeline-actions" role="group" aria-label="Manage checked inputs">
+        <button type="button" data-move="-1"><span aria-hidden="true">↑</span> Move up</button>
+        <button type="button" data-move="1"><span aria-hidden="true">↓</span> Move down</button>
+        <button type="button" data-remove>Remove</button>
+      </div>
+    </div>
+
+    <div class="pipeline-table-frame">
+      <table class="pipeline-table">
+        <thead>
+          <tr>
+            <th scope="col" aria-label="Select"></th>
+            <th scope="col">File</th>
+            <th scope="col">Branch</th>
+            <th scope="col">Sources</th>
+            <th scope="col">Job</th>
+            <th scope="col">Software</th>
+            <th scope="col">Type</th>
+            <th scope="col">Processors</th>
+            <th scope="col">Status</th>
+          </tr>
+        </thead>
+        <tbody data-input-rows></tbody>
+      </table>
+    </div>
+
+    <div class="pipeline-table-footer">
+      <div class="pipeline-selection">
+        <span data-selection aria-live="polite"></span>
+        <span class="pipeline-secondary">Shift-click to select a range</span>
+      </div>
+      <div class="pipeline-actions" role="group" aria-label="Edit or review inputs">
+        <button type="button" aria-disabled="true">Edit input…</button>
+        <button type="button" aria-disabled="true">Chain selected…</button>
+        <button type="button" aria-disabled="true">Review…</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="pipeline-scheme" aria-labelledby="pipeline-scheme-title">
+    <header class="pipeline-scheme-header">
+      <div class="pipeline-scheme-heading">
+        <h3 id="pipeline-scheme-title">Pipeline scheme</h3>
+        <div class="pipeline-help">
+          <button type="button" class="pipeline-info" aria-label="How to read the pipeline scheme" aria-controls="pipeline-scheme-help" aria-expanded="false">ⓘ</button>
+          <div class="pipeline-help-copy" id="pipeline-scheme-help" hidden>
+            <strong>How to read the scheme</strong>
+            <ul>
+              <li>Read left to right. Boxes are jobs. Pills are the states they read and write.</li>
+              <li>A dashed pill is a state supplied outside the loaded inputs. A dashed orange box is a referenced job whose input is missing.</li>
+              <li>A dotted grey arrow shows which job must finish first. A dashed red arrow shows a blocking job.</li>
+              <li>A dashed return arrow points to the same state when a job writes back to the state it read.</li>
+              <li>Drag one job onto another in SCOPE to preview a link between them.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <label class="pipeline-system">Check against system
+        <select aria-label="Check against system">
+          <option>ABITEM</option>
+          <option>Compare source names only</option>
+        </select>
+      </label>
+    </header>
+    <dl class="pipeline-context">
+      <div><dt>Branch</dt><dd data-branch></dd></div>
+      <div><dt>Workflow / Sources</dt><dd data-sources aria-label="All sources"></dd></div>
+    </dl>
+    <div class="pipeline-diagram">
+      <svg data-diagram role="img" aria-labelledby="pipeline-diagram-description" preserveAspectRatio="xMidYMid meet"></svg>
+    </div>
+    <p class="pipeline-issues" data-issues hidden></p>
+  </section>
+
+  <dialog class="pipeline-confirm" aria-labelledby="pipeline-confirm-title">
+    <form method="dialog">
+      <h3 id="pipeline-confirm-title"></h3>
+      <div data-confirm-body></div>
+      <div class="pipeline-actions pipeline-confirm-actions">
+        <button type="submit" value="cancel" autofocus>Cancel</button>
+        <button type="submit" value="apply" class="pipeline-primary" data-confirm-apply>Apply</button>
+      </div>
+    </form>
+  </dialog>
+</section>
+
+<style>
+  #scope-pipeline-draft {
+    color-scheme: light dark;
+    --pipe-window: light-dark(#f4f6f8, #1e232a);
+    --pipe-base: light-dark(#ffffff, #161a20);
+    --pipe-control: light-dark(#ebeff4, #272d36);
+    --pipe-line: light-dark(#d3d9e0, #404a58);
+    --pipe-ink: light-dark(#1f2933, #e6e9ed);
+    --pipe-muted: light-dark(#52606e, #a4afbd);
+    --pipe-blue: light-dark(#0669dc, #6ea8ff);
+    --pipe-on-blue: light-dark(#fff, #10161e);
+    --pipe-checked: light-dark(#e2edff, #243956);
+    --pipe-good: light-dark(#168051, #50cd90);
+    --pipe-error: light-dark(#c12d37, #ff8290);
+    --pipe-job: light-dark(#eaf2f9, #28394b);
+    --pipe-pop-shadow: light-dark(#1f293326, #0008);
+    box-sizing: border-box;
+    width: 100%;
+    background: var(--pipe-window);
+    color: var(--pipe-ink);
+    font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    padding: clamp(12px, 2.2vw, 22px);
+  }
+  #scope-pipeline-draft *, #scope-pipeline-draft *::before, #scope-pipeline-draft *::after { box-sizing: inherit; }
+  #scope-pipeline-draft [hidden] { display: none; }
+  #scope-pipeline-draft h2, #scope-pipeline-draft h3, #scope-pipeline-draft p { margin: 0; color: inherit; }
+  #scope-pipeline-draft h2 { font-size: 24px; font-weight: 700; }
+  #scope-pipeline-draft h3 { font-size: 16px; font-weight: 650; }
+  #scope-pipeline-draft .pipeline-page-title p { color: var(--pipe-muted); }
+  #scope-pipeline-draft .pipeline-inputs { margin-top: 21px; }
+  #scope-pipeline-draft .pipeline-toolbar, #scope-pipeline-draft .pipeline-table-footer, #scope-pipeline-draft .pipeline-scheme-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+  }
+  #scope-pipeline-draft .pipeline-toolbar { margin: 8px 0 11px; }
+  #scope-pipeline-draft .pipeline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  #scope-pipeline-draft button, #scope-pipeline-draft select {
+    font: inherit;
+    color: var(--pipe-ink);
+    background: var(--pipe-control);
+    border: 1px solid var(--pipe-line);
+    border-radius: 7px;
+    padding: 5px 10px;
+    min-height: 32px;
+  }
+  #scope-pipeline-draft button:not(:disabled):hover { border-color: var(--pipe-blue); }
+  #scope-pipeline-draft button:disabled { opacity: .48; }
+  #scope-pipeline-draft .pipeline-primary { background: var(--pipe-blue); border-color: var(--pipe-blue); color: var(--pipe-on-blue); font-weight: 650; }
+  #scope-pipeline-draft .pipeline-table-frame { border: 1px solid var(--pipe-line); background: var(--pipe-base); overflow-x: auto; }
+  #scope-pipeline-draft .pipeline-table-frame .pipeline-table { min-width: 580px; }
+  #scope-pipeline-draft .pipeline-table { width: 100%; border-collapse: collapse; table-layout: auto; font-size: 13px; }
+  #scope-pipeline-draft .pipeline-table th, #scope-pipeline-draft .pipeline-table td {
+    padding: 7px 8px;
+    text-align: left;
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+  }
+  #scope-pipeline-draft .pipeline-table-frame :is(th, td) { text-align: center; }
+  #scope-pipeline-draft .pipeline-table th { background: var(--pipe-control); color: var(--pipe-muted); font-weight: 650; border-bottom: 1px solid var(--pipe-line); }
+  #scope-pipeline-draft .pipeline-table tr + tr td { border-top: 1px solid var(--pipe-line); }
+  #scope-pipeline-draft .pipeline-table tbody tr { height: 39px; }
+  #scope-pipeline-draft .pipeline-table tbody tr.is-checked { background: var(--pipe-checked); }
+  #scope-pipeline-draft .pipeline-table th:first-child, #scope-pipeline-draft .pipeline-table td:first-child { width: 32px; text-align: center; padding-inline: 5px; }
+  #scope-pipeline-draft .pipeline-table input { width: 16px; height: 16px; margin: 0; vertical-align: middle; accent-color: var(--pipe-blue); }
+  #scope-pipeline-draft .pipeline-file { font-weight: 650; }
+  #scope-pipeline-draft .pipeline-status-dot { display: inline-block; vertical-align: middle; width: 9px; height: 9px; border-radius: 50%; background: var(--pipe-good); }
+  #scope-pipeline-draft .pipeline-status-dot.has-issue { background: var(--pipe-error); }
+  #scope-pipeline-draft .pipeline-table-footer { padding-top: 8px; }
+  #scope-pipeline-draft .pipeline-table-footer button { font-size: 13px; }
+  #scope-pipeline-draft .pipeline-selection { display: flex; flex-wrap: wrap; gap: 3px 12px; align-items: baseline; font-size: 13px; }
+  #scope-pipeline-draft .pipeline-secondary { color: var(--pipe-muted); font-size: 12px; }
+  #scope-pipeline-draft .pipeline-scheme { border-top: 1px solid var(--pipe-line); margin-top: 15px; padding-top: 11px; }
+  #scope-pipeline-draft .pipeline-scheme-heading, #scope-pipeline-draft .pipeline-system { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; }
+  #scope-pipeline-draft .pipeline-system { color: var(--pipe-muted); font-size: 13px; }
+  #scope-pipeline-draft .pipeline-system select { max-width: 100%; }
+  #scope-pipeline-draft .pipeline-scheme-heading { position: relative; }
+  #scope-pipeline-draft .pipeline-info { background: transparent; padding: 2px 6px; border: 1px solid transparent; min-height: 28px; font-size: 17px; line-height: 1; }
+  #scope-pipeline-draft .pipeline-help-copy {
+    position: absolute;
+    z-index: 2;
+    bottom: calc(100% + 5px);
+    left: 0;
+    width: min(390px, calc(100vw - 42px));
+    background: var(--pipe-base);
+    color: var(--pipe-ink);
+    border: 1px solid var(--pipe-line);
+    box-shadow: 0 4px 16px var(--pipe-pop-shadow);
+    border-radius: 7px;
+    padding: 11px 13px;
+  }
+  #scope-pipeline-draft .pipeline-help-copy ul { margin: 6px 0 0; padding-left: 18px; }
+  #scope-pipeline-draft .pipeline-context {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 20px;
+    margin: 8px 0 0;
+    font-size: 13px;
+  }
+  #scope-pipeline-draft .pipeline-context div { display: flex; gap: 6px; align-items: baseline; }
+  #scope-pipeline-draft .pipeline-context dt { color: var(--pipe-muted); }
+  #scope-pipeline-draft .pipeline-context dd { margin: 0; font-weight: 650; }
+  #scope-pipeline-draft .pipeline-diagram {
+    margin: 7px 0 0;
+    background: var(--pipe-base);
+    border: 1px solid var(--pipe-line);
+  }
+  #scope-pipeline-draft .pipeline-diagram svg { width: 100%; display: block; }
+  #scope-pipeline-draft .pipeline-diagram text { font: inherit; fill: var(--pipe-ink); }
+  #scope-pipeline-draft .pipeline-diagram .pipeline-edge { fill: none; stroke: var(--pipe-muted); stroke-width: 1.5; stroke-linejoin: round; }
+  #scope-pipeline-draft .pipeline-diagram .pipeline-edge.is-return { stroke-dasharray: 6 3; }
+  #scope-pipeline-draft .pipeline-diagram .pipeline-arrowhead { fill: var(--pipe-muted); }
+  #scope-pipeline-draft .pipeline-node rect { fill: var(--pipe-job); stroke: var(--pipe-line); }
+  #scope-pipeline-draft .pipeline-node.is-state rect { fill: var(--pipe-base); stroke: var(--pipe-muted); }
+  #scope-pipeline-draft .pipeline-node.is-given rect { stroke: var(--pipe-blue); stroke-dasharray: 6 3; }
+  #scope-pipeline-draft .pipeline-node.is-checked rect { fill: var(--pipe-checked); stroke: var(--pipe-blue); }
+  #scope-pipeline-draft .pipeline-issues { color: var(--pipe-error); margin-top: 6px; font-size: 13px; }
+  #scope-pipeline-draft .pipeline-confirm {
+    max-width: min(600px, calc(100% - 24px));
+    color: var(--pipe-ink);
+    background: var(--pipe-window);
+    border: 1px solid var(--pipe-line);
+    border-radius: 10px;
+    padding: 16px;
+    box-shadow: 0 7px 25px var(--pipe-pop-shadow);
+  }
+  #scope-pipeline-draft .pipeline-confirm::backdrop { background: #10162166; }
+  #scope-pipeline-draft .pipeline-confirm [data-confirm-body] { margin: 8px 0 12px; }
+  #scope-pipeline-draft .pipeline-confirm .pipeline-table { margin-top: 6px; }
+  #scope-pipeline-draft .pipeline-confirm-actions { justify-content: flex-end; }
+  @media (max-width: 620px) {
+    #scope-pipeline-draft .pipeline-table th, #scope-pipeline-draft .pipeline-table td { padding-inline: 4px; }
+  }
+  @media (pointer: coarse) {
+    #scope-pipeline-draft button, #scope-pipeline-draft select { min-height: 44px; }
+    #scope-pipeline-draft .pipeline-table tbody tr { height: 44px; }
+    #scope-pipeline-draft .pipeline-table td:first-child { min-width: 44px; }
+  }
+</style>
+
+<script>
+(() => {
+  const root = document.getElementById("scope-pipeline-draft");
+  const rows = root.querySelector("[data-input-rows]");
+  const diagram = root.querySelector("[data-diagram]");
+  const selection = root.querySelector("[data-selection]");
+  const issues = root.querySelector("[data-issues]");
+  const moveButtons = [...root.querySelectorAll("[data-move]")];
+  const remove = root.querySelector("[data-remove]");
+  const confirm = root.querySelector("dialog");
+  const confirmTitle = confirm.querySelector("h3");
+  const confirmBody = confirm.querySelector("[data-confirm-body]");
+  const confirmApply = confirm.querySelector("[data-confirm-apply]");
+  const help = root.querySelector(".pipeline-help");
+  const info = help.querySelector("button");
+  const helpCopy = help.querySelector(".pipeline-help-copy");
+  const branch = "sampling";
+  const sources = "*";
+  const selected = new Set(["screen", "refine"]);
+  let anchor = "screen";
+  let applyPreview;
+  let helpPinned = false;
+  let diagramWidth;
+
+  root.querySelector("[data-branch]").textContent = branch;
+  root.querySelector("[data-sources]").textContent = sources;
+
+  function linked(order) {
+    let state = "initial";
+    return order.map((job, index) => {
+      const read = state;
+      state = job.output || read;
+      return { ...job, read, write: state, requisite: order[index - 1]?.name || "" };
+    });
+  }
+
+  let jobs = linked([
+    { name: "preopt", output: "loose", type: "opt" },
+    { name: "screen", output: "screened", type: "opt" },
+    { name: "refine", output: "optimized", type: "opt" },
+    { name: "scf", output: "", type: "scf" },
+  ]);
+
+  function moved(direction) {
+    const result = [...jobs];
+    const indexes = result.map((_, index) => index);
+    if (direction > 0) indexes.reverse();
+    for (const index of indexes) {
+      const target = index + direction;
+      if (result[target] && selected.has(result[index].name) && !selected.has(result[target].name)) {
+        [result[index], result[target]] = [result[target], result[index]];
+      }
+    }
+    return result;
+  }
+
+  function incomplete(job) {
+    return Boolean(job.requisite && !jobs.some(previous => previous.name === job.requisite));
+  }
+
+  function renderSelection() {
+    for (const row of rows.querySelectorAll("tr[data-job]")) {
+      const checked = selected.has(row.dataset.job);
+      row.classList.toggle("is-checked", checked);
+      row.querySelector("input").checked = checked;
+    }
+    for (const node of diagram.querySelectorAll("[data-job]")) {
+      node.classList.toggle("is-checked", selected.has(node.dataset.job));
+    }
+    selection.textContent = selected.size ? `${selected.size} selected` : "No inputs selected";
+    remove.disabled = !selected.size;
+    for (const button of moveButtons) {
+      const order = moved(Number(button.dataset.move));
+      button.disabled = order.every((job, index) => job === jobs[index]);
+    }
+  }
+
+  function renderDiagram() {
+    diagramWidth = diagram.parentElement.clientWidth;
+    if (!diagramWidth) return;
+
+    const nodes = new Map();
+    const edges = [];
+    function addNode(id, label, kind) {
+      if (!nodes.has(id)) nodes.set(id, { label, kind, width: Math.max(50, label.length * 7.6 + 17), index: nodes.size });
+      return nodes.get(id);
+    }
+
+    for (const job of jobs) {
+      const read = addNode(`state:${job.read}`, job.read, jobs.some(writer => writer.output === job.read) ? "state" : "given");
+      const task = addNode(`job:${job.name}`, job.name, "job");
+      const write = addNode(`state:${job.write}`, job.write, "state");
+      edges.push({ from: read, to: task }, { from: task, to: write, returns: read === write });
+    }
+
+    const nodeTop = 48;
+    const nodeHeight = 38;
+    const nodeBottom = nodeTop + nodeHeight;
+    const nodeMiddle = nodeTop + nodeHeight / 2;
+    const gapCount = Math.max(0, nodes.size - 1);
+    const totalWidth = [...nodes.values()].reduce((sum, node) => sum + node.width, 0);
+    const width = Math.max(diagramWidth, totalWidth + 18 * gapCount + 32);
+    const gap = Math.min(44, (width - totalWidth - 32) / Math.max(1, gapCount));
+    const height = 148;
+    let x = (width - totalWidth - gapCount * gap) / 2;
+    for (const node of nodes.values()) {
+      node.x = x;
+      x += node.width + gap;
+    }
+
+    function edgePath({ from, to, returns }) {
+      const fromMiddle = from.x + from.width / 2;
+      const toMiddle = to.x + to.width / 2;
+      if (returns) return `M ${fromMiddle} ${nodeBottom} V 118 H ${toMiddle} V ${nodeBottom}`;
+      if (to.index === from.index + 1) return `M ${from.x + from.width} ${nodeMiddle} H ${to.x}`;
+      return `M ${fromMiddle} ${nodeTop} V 22 H ${toMiddle} V ${nodeTop}`;
+    }
+
+    const description = jobs.map(job => `${job.name} reads ${job.read} and writes ${job.write}.`).join(" ") || "No scheme yet";
+    diagram.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    diagram.setAttribute("height", height);
+    diagram.innerHTML = `<title id="pipeline-diagram-description">${description}</title>
+      <defs><marker id="scope-pipeline-arrowhead" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+        <path class="pipeline-arrowhead" d="M 0 0 L 8 4 L 0 8 Z"></path>
+      </marker></defs>
+      ${edges.map(edge => `<path class="pipeline-edge${edge.returns ? " is-return" : ""}" d="${edgePath(edge)}" marker-end="url(#scope-pipeline-arrowhead)"></path>`).join("")}
+      ${[...nodes.values()].map(({ label, kind, width, x }) => {
+        const job = kind === "job";
+        const decoration = job ? (selected.has(label) ? " is-checked" : "") : ` is-state${kind === "given" ? " is-given" : ""}`;
+        return `<g class="pipeline-node${decoration}"${job ? ` data-job="${label}"` : ""}>
+          <rect x="${x}" y="${nodeTop}" width="${width}" height="${nodeHeight}" rx="${job ? 5 : nodeHeight / 2}"></rect>
+          <text x="${x + width / 2}" y="${nodeMiddle}" text-anchor="middle" dominant-baseline="central">${label}</text>
+        </g>`;
+      }).join("")}
+      ${nodes.size ? "" : '<text x="16" y="77" dominant-baseline="central">No scheme yet</text>'}`;
+  }
+
+  function render() {
+    rows.innerHTML = jobs.map(job => {
+      const missing = incomplete(job);
+      const status = missing ? `Missing requisite ${job.requisite}` : "OK";
+      return `<tr data-job="${job.name}">
+        <td><input type="checkbox" aria-label="Select ${job.name}.scope"></td>
+        <td class="pipeline-file">${job.name}.scope</td>
+        <td>${branch}</td><td aria-label="All sources">${sources}</td><td>${job.name}</td>
+        <td>g16</td><td>${job.type}</td><td>8</td>
+        <td><span class="pipeline-status-dot${missing ? " has-issue" : ""}" role="img" aria-label="${status}" title="${status}"></span></td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="9">No input files</td></tr>';
+
+    renderDiagram();
+    const missing = jobs.filter(incomplete);
+    issues.hidden = !missing.length;
+    issues.textContent = missing.map(job => `${job.name} requires ${job.requisite}, which is absent from the loaded inputs.`).join(" ");
+    renderSelection();
+  }
+
+  rows.addEventListener("click", event => {
+    const row = event.target.closest("tr[data-job]");
+    if (!row) return;
+    const current = row.dataset.job;
+    if (event.shiftKey && jobs.some(job => job.name === anchor)) {
+      const ends = [anchor, current].map(name => jobs.findIndex(job => job.name === name));
+      const range = jobs.slice(Math.min(...ends), Math.max(...ends) + 1);
+      if (!event.metaKey && !event.ctrlKey) selected.clear();
+      for (const job of range) selected.add(job.name);
+    } else {
+      if (selected.has(current)) selected.delete(current);
+      else selected.add(current);
+      anchor = current;
+    }
+    renderSelection();
+  });
+
+  function preview(title, content, action, callback) {
+    confirmTitle.textContent = title;
+    confirmBody.innerHTML = content;
+    confirmApply.textContent = action;
+    applyPreview = callback;
+    confirm.returnValue = "";
+    confirm.showModal();
+  }
+
+  confirm.addEventListener("close", () => {
+    if (confirm.returnValue === "apply") applyPreview();
+    applyPreview = undefined;
+  });
+
+  for (const button of moveButtons) {
+    button.addEventListener("click", () => {
+      const order = linked(moved(Number(button.dataset.move)));
+      const before = new Map(jobs.map(job => [job.name, job]));
+      const change = (a, b) => a === b ? b || "—" : `${a || "—"} → ${b || "—"}`;
+      const changed = order.filter(job => ["requisite", "read", "write"].some(key => before.get(job.name)[key] !== job[key]));
+      const changes = changed.map(job => {
+        const old = before.get(job.name);
+        return `<tr><td>${job.name}.scope</td><td>${change(old.requisite, job.requisite)}</td><td>${change(old.read, job.read)}</td><td>${change(old.write, job.write)}</td></tr>`;
+      }).join("");
+      preview(
+        button.dataset.move === "-1" ? "Move checked inputs up" : "Move checked inputs down",
+        `<p>${order.map(job => job.name).join(" → ")}</p>
+         <table class="pipeline-table">
+           <thead><tr><th>File</th><th>Waits for</th><th>Reads state</th><th>Writes state</th></tr></thead>
+           <tbody>${changes}</tbody>
+         </table>`,
+        "Apply move",
+        () => { jobs = order; render(); },
+      );
+    });
+  }
+
+  remove.addEventListener("click", () => {
+    const names = jobs.filter(job => selected.has(job.name)).map(job => job.name + ".scope");
+    preview(
+      "Remove checked inputs",
+      `<p>Remove ${names.join(", ")} from this pipeline? The files stay on disk.</p>`,
+      "Remove inputs",
+      () => { jobs = jobs.filter(job => !selected.has(job.name)); selected.clear(); anchor = ""; render(); },
+    );
+  });
+
+  function showHelp(visible) {
+    helpCopy.hidden = !visible;
+    info.setAttribute("aria-expanded", String(visible));
+  }
+  info.addEventListener("click", () => { helpPinned = !helpPinned; showHelp(helpPinned); });
+  help.addEventListener("pointerenter", event => { if (event.pointerType === "mouse") showHelp(true); });
+  help.addEventListener("pointerleave", () => { if (!helpPinned) showHelp(false); });
+  help.addEventListener("keydown", event => { if (event.key === "Escape") { helpPinned = false; showHelp(false); info.focus(); } });
+
+  render();
+  new ResizeObserver(() => {
+    if (diagram.parentElement.clientWidth !== diagramWidth) renderDiagram();
+  }).observe(diagram.parentElement);
+})();
+</script>

@@ -10,8 +10,8 @@ import shutil
 import sys
 import json
 from collections.abc import Callable
-from contextlib   import contextmanager, redirect_stdout
-from dataclasses  import dataclass, field
+from contextlib   import ExitStack, contextmanager, redirect_stdout
+from dataclasses  import dataclass, field, replace
 from glob         import glob
 import re
 from pathlib      import Path
@@ -759,6 +759,137 @@ def link_chain(chain: list, reports: list, sources: "list | None"=None) -> list:
         texts[b.path] = change.new_text
         updated = read_input_text(change.new_text); updated.path = b.path; current[b.path] = updated
     return [links[r.path] for r in chain if r.path in links]
+
+def chain_for_move(reports: list, selected: list, sources: "list | None"=None) -> list:
+    """Finds the complete serial chain containing the selected jobs, in requisite order."""
+    import networkx as nx
+
+    if not selected or any(not r.ok for r in selected): raise ValueError("Check valid inputs to move.")
+    by_node = {}
+    for r in reports:
+        if r.ok: by_node.setdefault(r.node, []).append(r)
+    graph = nx.DiGraph()
+    graph.add_nodes_from(by_node)
+    _, edges, _ = build_graph(reports, sources)
+    graph.add_edges_from((a, b) for a, b, kind in edges if kind == "requisite")
+    component = nx.node_connected_component(graph.to_undirected(), selected[0].node)
+    chain = graph.subgraph(component)
+    if any(r.node not in chain for r in selected) or len(chain) < 2:
+        raise ValueError("Check inputs from one linked chain. Use Chain selected… to link independent inputs first.")
+    if any(len(by_node.get(n, [])) != 1 or chain.in_degree(n) > 1 or chain.out_degree(n) > 1 for n in chain) or not nx.is_directed_acyclic_graph(chain):
+        raise ValueError("Move up/down needs a complete chain with a single order of jobs.")
+    ordered = [by_node[n][0] for n in nx.topological_sort(chain)]
+    if len({(r.branch, r.workflow_label) for r in ordered}) != 1:
+        raise ValueError("A move must stay within one branch and workflow.")
+    if any(r.requisites != ([ordered[i - 1].job] if i else []) for i, r in enumerate(ordered)):
+        raise ValueError("Fix the chain's requisites before moving jobs.")
+    for r in ordered:
+        if any(q is not r and q.branch == r.branch and q.job == r.job and selectors_overlap(q.selectors, r.selectors, sources) is not False for q in reports if q.ok):
+            raise ValueError(f"More than one input defines '{r.job}' for the same sources.")
+    return ordered
+
+def moved_chain(chain: list, paths: set, direction: int) -> list:
+    """Moves each checked block by one position, keeping the order of the jobs within it."""
+    order = list(chain)
+    indexes = range(1, len(order)) if direction == -1 else range(len(order) - 2, -1, -1)
+    for i in indexes:
+        other = i + direction
+        if order[i].path in paths and order[other].path not in paths:
+            order[i], order[other] = order[other], order[i]
+    return order
+
+def _update_job_fields(text: str, values: dict) -> str:
+    """Replaces job settings in place, keeping other sections, comments, and line endings."""
+    lines = text.splitlines(keepends=True)
+    remaining = dict(values)
+    in_job = False
+    for i, line in enumerate(lines):
+        if line.startswith("&job_data"):
+            in_job = True
+        elif in_job and line.startswith("/"):
+            newline = "\r\n" if "\r\n" in line else ("\r\n" if "\r\n" in text else "\n")
+            lines[i:i] = [f"   {key} = {py_value(value)}{newline}" for key, value in remaining.items()]
+            return "".join(lines)
+        elif in_job:
+            match = re.fullmatch(r"([ \t]*([a-zA-Z_]+)[ \t]*=[ \t]*)([^#\r\n]*?)([ \t]*(?:#[^\r\n]*)?)(\r?\n)?", line)
+            if match and match[2].lower() in values:
+                key = match[2].lower()
+                lines[i] = f"{match[1]}{py_value(values[key])}{match[4]}{match[5] or ''}"
+                remaining.pop(key, None)
+    raise ValueError("The input file needs a closed &job_data section.")
+
+def plan_chain_move(chain: list, order: list) -> list:
+    """Previews changes to requisites and states for a reordered chain. Keeps explicit timing-only starts and same-state writes."""
+    first = chain[0]
+    follows = {first.path, *(r.path for p, r in zip(chain, chain[1:]) if r.istate == geometry_state(p))}
+    proposed = []
+    for i, r in enumerate(order):
+        previous = proposed[-1] if i else None
+        start = (geometry_state(previous) if previous else first.istate) if r.path in follows else r.istate
+        end = start if r.fstate == r.istate else r.fstate
+        proposed.append(replace(r, requisites=[previous.job] if previous else [], istate=start, fstate=end))
+
+    finished, written = set(), {first.istate}
+    outputs = {r.fstate for r in proposed if r.fstate != r.istate}
+    changes = []
+    for r, new in zip(order, proposed):
+        if finished.intersection(new.constrains): raise ValueError(f"'{new.job}' would run after a job that blocks it.")
+        if new.istate in outputs and new.istate not in written: raise ValueError(f"'{new.job}' would read state '{new.istate}' before it is written.")
+        finished.add(new.job); written.add(new.fstate)
+        values = {key: getattr(new, key) for key in ("requisites", "istate", "fstate") if getattr(r, key) != getattr(new, key)}
+        with open(r.path, newline="") as handle: old = handle.read()
+        current = read_input_text(old); current.path = r.path
+        if current != r: raise ValueError(f"{r.path} changed. Reload the input before moving it.")
+        text = _update_job_fields(old, values) if values else old
+        check = read_input_text(text); check.path = r.path
+        if check != new: raise ValueError(f"SCOPE would read unexpected settings in {r.path}: {check.error or 'check its job data'}")
+        changes.append(Link(r.path, old, text, []))
+    return changes
+
+def save_chain_move(changes: list) -> None:
+    """Stages the new and original inputs, checks the preview is current, and rolls back a partially applied move."""
+    from tempfile import NamedTemporaryFile
+
+    def verify(path, expected):
+        with path.open(newline="") as handle: current = handle.read()
+        if current != expected: raise OSError(f"{path} changed since the preview. Open the move preview again.")
+
+    edited = {os.path.abspath(change.path) for change in changes if change.old_text != change.new_text}
+    for record in load_runs():
+        command = f" {record.get('command', '')} "
+        if record.get("kind") == "local" and any(f" {path} " in command for path in edited) and run_state(record)[0] == "running":
+            raise OSError(f"Wait for the local run of '{record['system']}' to finish. It reads these input files.")
+    paths = [Path(change.path).resolve(strict=True) for change in changes]
+    if len(set(paths)) != len(paths): raise OSError("Some inputs refer to the same file.")
+    with ExitStack() as cleanup:
+        def stage(path, text):
+            with NamedTemporaryFile(mode="w", newline="", dir=path.parent, delete=False) as handle:
+                temp = Path(handle.name)
+                cleanup.callback(temp.unlink, missing_ok=True)
+                handle.write(text)
+            shutil.copymode(path, temp)
+            return temp
+
+        staged = []
+        for path, change in zip(paths, changes):
+            verify(path, change.old_text)
+            if change.old_text != change.new_text:
+                staged.append((path, change, stage(path, change.old_text), stage(path, change.new_text)))
+        applied = []
+        try:
+            for path, change, original, new in staged:
+                verify(path, change.old_text)
+                os.replace(new, path)
+                applied.append((path, change, original))
+        except OSError as exc:
+            failures = []
+            for path, change, original in reversed(applied):
+                try:
+                    verify(path, change.new_text)
+                    os.replace(original, path)
+                except OSError as rollback_error: failures.append(str(rollback_error))
+            if failures: raise OSError(f"{exc}\nCould not restore: " + "\n".join(failures)) from exc
+            raise
 
 def form_problems(branch: str, job: str, workflow: str, procs: int, requisites: str="") -> list:
     """Checks that SCOPE's own validation does not cover: names used for folders and files, an empty workflow, and a job that requires itself."""

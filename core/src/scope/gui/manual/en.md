@@ -257,13 +257,13 @@ The source's window (double-click it) has:
 
 ## 3 · Pipeline
 
-A pipeline is a set of input files. Each file describes **one job**. The table lists the files with the state each job reads and writes, and the graph draws them as SCOPE's manuscript does, from left to right: jobs are boxes, **states** are pills between them. A state → job arrow means the job starts from that geometry; a job → state arrow means it writes that state; a dashed arrow back to a state means the job adds its results to the state it read (frequencies on the optimised geometry). A dotted grey arrow **A → B** is a requisite: B starts only after A has finished.
+A pipeline is a set of input files. Each file describes **one job**. The table lists the file, branch, sources, job, software, computation type and processor count. The scheme below shows the jobs and states for the chosen **Branch** and **Workflow / Sources**. It reads left to right and scales to fit. Hover over the circled **ⓘ** beside the scheme heading for its arrow and state conventions.
 
 A job is identified by **branch, workflow and job name**: an `opt` job for the `hs*` sources and one for the `ls*` sources are two different jobs, not a duplicate. Choose a system in **Check against system** to match the workflow patterns against its real sources.
 
 ### The input form
 
-**New input…** opens a form. The text on the right is the file that will be written, and the line under it says whether SCOPE accepts it.
+**New input…** opens a form. The text on the right is the file that will be written, and the line under it says whether SCOPE accepts it. **Import input…** lets you select one or more existing input files.
 
 | Field | Meaning |
 |---|---|
@@ -282,23 +282,17 @@ A job is identified by **branch, workflow and job name**: an `opt` job for the `
 
 These are SCOPE's own settings, the same on every cluster. What depends on the cluster is the queue name, the time limit (at most the queue's maximum), the processors per job (at most a node's cores), and how many jobs and processors your allocation lets you use at once (`max_jobs`, `max_procs`).
 
-**Edit selected…** (or a double-click on a job in the graph) reopens a file in the same form; comments in the file are not kept.
+Check one input and press **Edit input…**, or double-click its table row or job box, to reopen its form. Saving from the form rewrites the input from its settings.
 
-### Add a job after another one
+### Select and move inputs
 
-The easiest way to build a sequence: select a job in the table and press **Add job after selected…**, or right-click its box in the graph and choose **Add a job after…**. The form opens already filled in for a job that waits for that one and starts from its result:
-
-- the same branch and sources (a job only waits for jobs of its own branch and source);
-- *Requisites* = that job, and *Initial state* = the state it writes, so the new job uses its geometry;
-- the same software, method, extra settings (the *&qc_data*, *&environment* and *&options* tabs), processors, queue and submission choice;
-- a job type that usually comes next (*freq* after a geometry job, else *scf*) and a name the branch does not use yet.
-
-Check everything, in particular the queue and *Submit*, and press **Save**: nothing is saved before, and nothing runs until you press Run. Settings of the *&job_data* tab (for instance `job_setup = 'rep_opt'`) are not copied, since they describe the first job only.
+Use the checkboxes, or Shift-click to check a range. **Remove** takes the checked inputs out of the pipeline and keeps their files on disk.
+**Move up** and **Move down** move checked jobs one step within a single linked chain. The preview shows the new order and which requisites and states will change. **Save the changes** applies those edits to the input files.
 
 ### Connect jobs you already have
 
 - **Drag** from one job's box onto another's in the graph: the second job waits for the first and starts from its result. A window lists the settings that change in the second job's file (`~` changed, `+` added); nothing is written until you press **Save the change**.
-- **Several jobs in a row:** select them in the table (Cmd/Ctrl- or Shift-click) and press **Chain selected…**. Put them in order by dragging them in the list (the proposal keeps the order they already have, otherwise the table's order); each job will wait for the one above it and start from its result. The preview shows every file that changes; **Save the changes** writes them all.
+- **Several jobs in a row.** Check them in the table and press **Chain selected…**. Put them in order by dragging them in the list. Each job will wait for the one above it and start from its result. Review the preview and press **Save the changes** to apply it.
 - **One job after several** (for instance a single point that needs two optimisations): drag each of them onto it. A job reads one state, so it keeps starting from the first one's result; the others only decide when it starts.
 
 What is linked follows SCOPE's rules: both jobs in the same branch, on sources that meet, no job waiting for itself, no cycle. A link that breaks them is refused with the reason. A job that writes its results into a state without a geometry (an `scf` writing `sp`) passes on the geometry it used, so the next job never starts from a state without coordinates; a `freq` job still writing SCOPE's default state writes onto the geometry it starts from, so energy and frequencies sit on one state. The file is written again from its settings: comments in it are not kept.
@@ -307,7 +301,7 @@ What is linked follows SCOPE's rules: both jobs in the same branch, on sources t
 
 ### Warnings in the pipeline
 
-Orange warnings mean that SCOPE would accept the file but something looks wrong: a job that requires itself, a requisite that no loaded file defines for the same sources, two files that define the same job for the same sources, a cycle, a state name written as a requisite (requisites are job names), a requisite that is a job of another branch or of other sources (SCOPE only waits for jobs of the same branch and source), a job that waits for another one but still reads a different state (typically `freq` after `opt` reading `initial`), a state no loaded job writes, or two branches that write the same state of the same sources (states belong to the source, so one would overwrite the other).
+A green status means the input passed the Pipeline checks. A red status marks an invalid input or a pipeline issue, such as a missing requisite, conflicting state names or a cycle. Hover over the status for the details.
 
 ## 4 · Run here
 

@@ -113,6 +113,36 @@ def test_warnings(tmp_path):
     assert not backend.queue_problems(cluster, [exact]) and not backend.submission_warning(cluster, [exact])
 
 # ---- window (offscreen)
+@pytest.mark.parametrize("check", [False, True])
+def test_gui_main_destroys_widgets_before_interpreter_shutdown(monkeypatch, check):
+    pytest.importorskip("PySide6")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QScrollArea
+    from shiboken6 import isValid
+    from scope.gui import window
+
+    app = QApplication.instance() or QApplication([])
+    windows = []
+
+    class ObservedWindow(window.MainWindow):
+        def __init__(self, path):
+            super().__init__(path)
+            windows.append((self, self.findChild(QScrollArea)))
+            if not check: QTimer.singleShot(0, self.close_for_test)
+
+        def close_for_test(self):
+            self.close()
+            app.exit(0)
+
+    monkeypatch.setattr(ObservedWindow, "check_local", lambda self: None)
+    monkeypatch.setattr(ObservedWindow, "check_updates", lambda self, fetch: None)
+    monkeypatch.setattr(window, "MainWindow", ObservedWindow)
+    assert window.main(check=check) == 0
+    [(win, area)] = windows
+    assert area is not None
+    assert not isValid(win) and not isValid(area)
+
 def test_window_end_to_end(env, tmp_path):
     pytest.importorskip("PySide6")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

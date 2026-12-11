@@ -17,16 +17,19 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 # ---- Remove selected removed the wrong input files
-def test_removing_several_selected_inputs_removes_exactly_those(tmp_path):
-    qapp(); from PySide6.QtWidgets import QAbstractItemView
+def test_removing_several_checked_inputs_removes_exactly_those(tmp_path, monkeypatch):
+    qapp(); from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMessageBox
     from scope.gui.window import PipelineTab, Session
     s = Session(); tab = PipelineTab(s); paths = []
     for job in ("a", "b", "c", "d"):
         f = tmp_path / f"{job}.scope"; f.write_text(JOB.replace("'opt'", f"'{job}'", 1)); paths.append(str(f))
     s.add_inputs(paths); assert tab.table.rowCount() == 4
-    tab.table.setSelectionMode(QAbstractItemView.MultiSelection); tab.table.selectRow(0); tab.table.selectRow(1)
-    tab.remove()
+    tab.table.item(0, 0).setCheckState(Qt.Checked); tab.table.item(1, 0).setCheckState(Qt.Checked)
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *_: QMessageBox.Yes))
+    tab.remove_btn.click()
     assert [os.path.basename(r.path) for r in s.reports] == ["c.scope", "d.scope"]
+    assert all(os.path.isfile(path) for path in paths)
 
 # ---- a pid reused by another program was taken for the run
 def test_a_reused_pid_is_not_taken_for_the_run_and_is_never_signalled(tmp_path):
